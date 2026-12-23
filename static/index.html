@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent benchmark: plain loop vs LangGraph</title>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --page: #f6f6f4;
+    --surface-1: #ffffff;
+    --surface-2: #f0f0ee;
+    --border: #e2e2df;
+    --grid: #ececea;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --series-1: #257de0;  /* plain loop */
+    --series-2: #f47230;  /* LangGraph */
+    --good: #008a17;
+    --critical: #d62f30;
+    --warning: #b77900;
+    --pending: #d9d9d6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) .viz-root {
+      color-scheme: dark;
+      --page: #111111; --surface-1: #191919; --surface-2: #222222; --border: #333333; --grid: #2a2a2a;
+      --text-primary: #efefef; --text-secondary: #9c9c9c;
+      --series-1: #338ced; --series-2: #e76624;
+      --good: #0aac23; --critical: #eb6263; --warning: #d28e05; --pending: #3a3a3a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .viz-root { background: var(--page); color: var(--text-primary); min-height: 100vh; padding: 24px; }
+  main { max-width: 1240px; margin: 0 auto; display: grid; gap: 20px; }
+  main > *, .grid2 > *, .charts > * { min-width: 0; }
+  h1 { font-size: 22px; margin: 0; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  h3 { font-size: 14px; margin: 0 0 8px; }
+  .muted { color: var(--text-secondary); }
+  .small { font-size: 12px; }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
+  label { display: inline-flex; gap: 6px; align-items: center; }
+  select, input[type=number], button { font: inherit; color: inherit; background: var(--surface-1);
+    border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+  input[type=number] { width: 64px; }
+  button { cursor: pointer; }
+  button.primary { background: var(--text-primary); color: var(--surface-1); border-color: var(--text-primary); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  a { color: inherit; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: middle; margin-right: 6px; }
+  .s-plain { background: var(--series-1); } .s-langgraph { background: var(--series-2); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { background: var(--surface-2); border-radius: 999px; padding: 2px 10px; font-size: 12px; }
+  .check { font-weight: 600; } .ok { color: var(--good); } .bad { color: var(--critical); } .warn { color: var(--warning); }
+  details summary { cursor: pointer; color: var(--text-secondary); font-size: 12px; }
+  pre { white-space: pre-wrap; word-break: break-word; background: var(--surface-2); border-radius: 6px; padding: 8px 10px; margin: 6px 0 0; font-size: 12px; }
+  .banner { padding: 8px 12px; border-radius: 8px; background: var(--surface-2); font-size: 13px; }
+  /* progress grid */
+  .progress-bar { height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; margin: 8px 0 12px; }
+  .progress-bar > div { height: 100%; background: var(--text-primary); width: 0; transition: width .3s; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font-size: 12px; color: var(--text-secondary); font-weight: 600; }
+  #detail td.q { min-width: 280px; } #detail td.ans { min-width: 220px; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .cells { display: flex; gap: 3px; }
+  .cell { width: 22px; height: 22px; border-radius: 4px; background: var(--pending); display: grid; place-items: center;
+    font-size: 12px; font-weight: 700; color: #fff; cursor: default; }
+  .cell.done { cursor: pointer; }
+  .cell.c-ok { background: var(--good); } .cell.c-bad { background: var(--critical); } .cell.c-err { background: var(--warning); }
+  /* KPI tiles */
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .tile { background: var(--surface-2); border-radius: 8px; padding: 10px 12px; }
+  .tile .label { font-size: 12px; color: var(--text-secondary); }
+  .tile .value { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .tile .sub { font-size: 12px; color: var(--text-secondary); }
+  /* charts */
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 900px) { .charts { grid-template-columns: 1fr; } }
+  .chart svg { width: 100%; height: auto; display: block; }
+  .chart text { fill: var(--text-secondary); font-size: 11px; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--text-secondary); margin-bottom: 4px; }
+  #tooltip { position: fixed; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.12); display: none; max-width: 320px; z-index: 10; }
+  /* drill-down */
+  #drill { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: none; z-index: 20; padding: 40px 16px; overflow: auto; }
+  #drill .card { max-width: 900px; margin: 0 auto; }
+  .tl-row { display: grid; grid-template-columns: 60px 150px 1fr 90px; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+  .tl-bar { height: 10px; border-radius: 3px; background: var(--text-secondary); min-width: 2px; }
+  .tl-bar.llm { background: var(--series-1); } .tl-bar.tool { background: var(--good); } .tl-bar.err { background: var(--critical); }
+  .hidden { display: none !important; }
+  /* verdict */
+  #verdict .headline { font-size: 16px; font-weight: 600; margin: 0 0 6px; }
+  #verdict .bottom { margin: 12px 0 0; padding: 8px 12px; border-radius: 8px; background: var(--surface-2); }
+  #verdict td.who { white-space: nowrap; font-weight: 600; }
+  #verdict td.metric { white-space: nowrap; color: var(--text-secondary); }
+  #verdict ul { margin: 6px 0 0; padding-left: 20px; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+<main>
+
+  <header>
+    <h1>Agent benchmark: plain loop vs LangGraph</h1>
+    <p class="muted small" style="margin:4px 0 0">Same model, same tools, same system prompt, same queries. Only the
+      orchestration differs. Expect most differences to come from model randomness; framework overhead is measured separately.</p>
+  </header>
+
+  <!-- ====================================================== verdict (generated from the results) -->
+  <section class="card hidden" id="verdict"></section>
+
+  <!-- ====================================================== setup -->
+  <section class="card">
+    <h2>1. Setup</h2>
+    <div class="row">
+      <label>Model <select id="model"></select></label>
+      <label>Runs per query <input id="repeats" type="number" min="1" max="10" value="3"></label>
+      <label><input id="fake" type="checkbox"> Dry run (fake model, free)</label>
+      <button id="start" class="primary">Start experiment</button>
+      <span id="estimate" class="muted small"></span>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label>Past experiments <select id="history"><option value="">-</option></select></label>
+      <button id="load">Load</button>
+      <span id="exports" class="small"></span>
+    </div>
+    <div id="status" class="banner" style="margin-top:12px">Loading configuration…</div>
+  </section>
+
+  <!-- ====================================================== agents -->
+  <section class="grid2" id="agents"></section>
+  <section class="card" id="fairness"></section>
+
+  <!-- ====================================================== progress -->
+  <section class="card">
+    <h2>2. Live progress</h2>
+    <div class="progress-bar"><div id="pbar"></div></div>
+    <div class="small muted" style="margin-bottom:8px">
+      <span class="cell c-ok" style="display:inline-grid;width:16px;height:16px">✓</span> correct &nbsp;
+      <span class="cell c-bad" style="display:inline-grid;width:16px;height:16px">✗</span> wrong &nbsp;
+      <span class="cell c-err" style="display:inline-grid;width:16px;height:16px">!</span> error &nbsp;
+      <span class="cell" style="display:inline-grid;width:16px;height:16px"></span> pending. Click a cell for its full trace.
+    </div>
+    <table id="progress"></table>
+  </section>
+
+  <!-- ====================================================== summary -->
+  <section class="card">
+    <h2>3. Summary</h2>
+    <div class="grid2" id="summary"></div>
+    <h3 style="margin-top:16px">Head to head (per query, comparing averages)</h3>
+    <table id="h2h"></table>
+    <h3 style="margin-top:16px">Where the time goes (average per run)</h3>
+    <table id="breakdown"></table>
+  </section>
+
+  <!-- ====================================================== charts -->
+  <section class="card">
+    <h2>4. Per-query charts (average of runs)</h2>
+    <div class="legend"><span><span class="swatch s-plain"></span>Plain loop</span><span><span class="swatch s-langgraph"></span>LangGraph</span></div>
+    <div class="charts" id="charts"></div>
+  </section>
+
+  <!-- ====================================================== table -->
+  <section class="card">
+    <h2>5. Per-query details</h2>
+    <div style="overflow-x:auto"><table id="detail"></table></div>
+  </section>
+
+</main>
+<div id="tooltip"></div>
+<div id="drill"><div class="card" id="drill-body"></div></div>
+</div>
+
+<script>
+const AGENTS = ["plain", "langgraph"];
+const LABEL = { plain: "Plain loop", langgraph: "LangGraph" };
+let CONFIG = null;
+let EXP = null;          // { meta, runs, summary }
+let source = null;       // EventSource
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtMs = (v) => v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${(+v).toFixed(v < 10 ? 2 : 1)} ms`;
+const fmtUsd = (v) => `$${(+v).toFixed(v < 0.01 ? 5 : 4)}`;
+const fmtInt = (v) => Math.round(v).toLocaleString();
+const fmtNum = (v) => (+v).toFixed(2).replace(/\.00$/, "");
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
+  return res.json();
+}
+
+// ---------------------------------------------------------------- setup
+async function init() {
+  CONFIG = await api("/api/config");
+  for (const [id, m] of Object.entries(CONFIG.models)) $("model").add(new Option(`${m.label} ($${m.input} / $${m.output} per M tokens)`, id));
+  $("model").value = "claude-haiku-5-5";
+  $("fake").checked = CONFIG.default_fake;
+  ["model", "repeats", "fake"].forEach((id) => $(id).addEventListener("input", () => { updateEstimate(); renderAgents(); }));
+  $("start").onclick = start;
+  $("load").onclick = () => $("history").value && loadExperiment($("history").value);
+  updateEstimate();
+  renderAgents();
+  renderFairness();
+  await refreshHistory();
+  if (CONFIG.running) { attach(CONFIG.running, $("model").value); }
+  else setStatus("Ready. Pick a model and start. Tick “Dry run” to test the page for free.");
+  renderAll();
+}
+
+function updateEstimate() {
+  const n = CONFIG.queries.length * (+$("repeats").value || 1) * 2;
+  if ($("fake").checked) { $("estimate").textContent = `${n} runs · dry run, no cost`; return; }
+  const est = CONFIG.estimate_per_run_usd[$("model").value] * n;
+  $("estimate").textContent = `${n} runs · rough estimate ≈ $${est.toFixed(2)} (real API calls)`;
+}
+
+function setStatus(html) { $("status").innerHTML = html; }
+
+async function refreshHistory() {
+  const list = await api("/api/results");
+  $("history").innerHTML = '<option value="">-</option>' + list.map((r) =>
+    `<option value="${esc(r.id)}">${esc(r.started_at)} · ${esc(r.model_label)} · ${r.repeats}×${r.fake ? " · dry run" : ""} · ${esc(r.status)} (${r.done}/${r.total})</option>`).join("");
+}
+
+function renderAgents() {
+  const model = EXP?.meta.model_label || CONFIG.models[$("model").value].label;
+  $("agents").innerHTML = AGENTS.map((key) => {
+    const a = CONFIG.agents[key];
+    return `<div class="card">
+      <h2><span class="swatch s-${key}"></span>${esc(a.label)}</h2>
+      <table>
+        <tr><th>Framework</th><td>${esc(a.framework)}</td></tr>
+        <tr><th>File</th><td><code>${esc(a.file)}</code></td></tr>
+        <tr><th>LLM</th><td>${esc(model)}${EXP?.meta.fake || (!EXP && $("fake").checked) ? ' <span class="warn">(fake / dry run)</span>' : ""}</td></tr>
+        <tr><th>Max turns</th><td>${a.max_turns}</td></tr>
+        <tr><th>Tools (${a.tools.length})</th><td><div class="chips">${a.tools.map((t) =>
+          `<span class="chip" title="${esc(t.description)}">${esc(t.name)}(${esc(t.params.join(", "))})</span>`).join("")}</div></td></tr>
+      </table>
+      <details style="margin-top:8px"><summary>System prompt</summary><pre>${esc(a.system_prompt)}</pre></details>
+    </div>`;
+  }).join("");
+}
+
+function renderFairness() {
+  const f = EXP?.meta.fairness || CONFIG.fairness, o = EXP?.meta.one_time || CONFIG.one_time;
+  const mark = (ok) => ok ? '<span class="check ok">✓ identical</span>' : '<span class="check bad">✗ different</span>';
+  $("fairness").innerHTML = `<h2>Fairness checks & one-time costs</h2>
+    <div class="row small">
+      <span>Toolsets: ${mark(f.tools_identical)}</span>
+      <span>System prompts: ${mark(f.prompt_identical)}</span>
+      <span>Turn limits: ${mark(f.max_turns_identical)}</span>
+      <span class="muted">|</span>
+      <span>Import time (fresh process): plain ${o.plain_import_ms != null ? fmtMs(o.plain_import_ms) : "–"},
+        LangGraph ${o.langgraph_import_ms != null ? fmtMs(o.langgraph_import_ms) : "–"}</span>
+      <span>LangGraph graph compile: ${o.langgraph_compile_ms != null ? fmtMs(o.langgraph_compile_ms) : "–"}</span>
+    </div>`;
+}
+
+// ---------------------------------------------------------------- running
+async function start() {
+  try {
+    const body = { model: $("model").value, repeats: +$("repeats").value, fake: $("fake").checked };
+    const { id } = await api("/api/experiments", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    attach(id, body.model, body.repeats, body.fake);
+  } catch (e) { setStatus(`<span class="bad">Could not start: ${esc(e.message)}</span>`); }
+}
+
+function attach(id, model, repeats, fake) {
+  EXP = { meta: { id, model, model_label: CONFIG.models[model]?.label || model, repeats: repeats || +$("repeats").value,
+                  fake: !!fake, fairness: CONFIG.fairness, one_time: CONFIG.one_time, status: "running" },
+          runs: [], summary: null };
+  $("start").disabled = true;
+  source?.close();
+  source = new EventSource(`/api/experiments/${encodeURIComponent(id)}/stream`);
+  source.onmessage = (msg) => {
+    const ev = JSON.parse(msg.data);
+    if (ev.type === "run") {
+      EXP.runs.push(ev.run); EXP.summary = ev.summary;
+      EXP.meta.total = ev.total;
+      setStatus(`Running <b>${esc(id)}</b>: ${ev.done} / ${ev.total} runs done…`);
+      renderAll();
+    } else if (ev.type === "end") {
+      source.close();
+      $("start").disabled = false;
+      loadExperiment(id).then(refreshHistory);
+    }
+  };
+  source.onerror = () => setStatus(`Connection to the stream was lost. Load <b>${esc(id)}</b> from history to see saved results.`);
+  setStatus(`Started <b>${esc(id)}</b>…`);
+  renderAgents();
+  renderAll();
+}
+
+async function loadExperiment(id) {
+  const d = await api(`/api/experiments/${encodeURIComponent(id)}`);
+  EXP = { meta: d, runs: d.runs, summary: d.summary };
+  const err = d.error ? ` <span class="bad">Error: ${esc(d.error)}</span>` : "";
+  setStatus(`Showing <b>${esc(d.id)}</b> · ${esc(d.model_label)} · ${d.repeats} runs per query${d.fake ? " · dry run" : ""} · ${esc(d.status)} (${d.done}/${d.total}).${err}`);
+  renderAgents(); renderFairness(); renderAll();
+}
+
+// ---------------------------------------------------------------- rendering
+function renderAll() {
+  renderExports(); renderVerdict(); renderProgress(); renderSummary(); renderCharts(); renderDetail();
+}
+
+// ---------------------------------------------------------------- verdict: plain-English summary of both results
+const SAME_PCT = 10;  // differences under this % are called "about the same"
+
+// Compare two values where lower is better. Returns the winner (or null for a tie) and how much lower in %.
+function lowerWins(p, g) {
+  if (p === g || Math.max(p, g) === 0) return { winner: null, pct: 0 };
+  const pct = 100 * Math.abs(p - g) / Math.max(p, g);
+  if (pct < SAME_PCT) return { winner: null, pct };
+  return { winner: p < g ? "plain" : "langgraph", pct };
+}
+
+const who = (w) => w ? `<span class="swatch s-${w}"></span>${LABEL[w]}` : '<span class="muted">Tie</span>';
+const signed = (v, fmt) => `${v >= 0 ? "+" : "−"}${fmt(Math.abs(v))}`;
+
+function renderVerdict() {
+  const el = $("verdict");
+  const s = EXP?.summary;
+  if (!s || !s.overall.plain.runs || !s.overall.langgraph.runs) { el.classList.add("hidden"); return; }
+  el.classList.remove("hidden");
+  const P = s.overall.plain, G = s.overall.langgraph, h = s.head_to_head;
+  const nq = s.per_query.filter((q) => q.plain.ok_runs && q.langgraph.ok_runs).length;
+  const rows = [];  // [metric, winner, explanation]
+  const score = { plain: 0, langgraph: 0 };
+  const count = (w) => { if (w) score[w]++; };
+
+  // accuracy: one run's worth of difference is treated as chance
+  const oneRun = 100 / Math.min(P.runs, G.runs);
+  const dAcc = P.accuracy - G.accuracy;
+  const accWinner = Math.abs(dAcc) > oneRun + 1e-9 ? (dAcc > 0 ? "plain" : "langgraph") : null;
+  count(accWinner);
+  rows.push(["Accuracy", accWinner,
+    `${P.accuracy}% vs ${G.accuracy}% of runs passed every check.` +
+    (dAcc && !accWinner ? " The gap is one run or less, which is within chance." : "") +
+    ` More accurate on ${h.more_accurate.plain} vs ${h.more_accurate.langgraph} queries (${h.more_accurate.tie} tied).`]);
+
+  // latency, split into where the gap came from
+  const lat = lowerWins(P.avg_wall_ms, G.avg_wall_ms);
+  count(lat.winner);
+  const dWall = G.avg_wall_ms - P.avg_wall_ms, dLlm = G.avg_llm_ms - P.avg_llm_ms, dOver = G.avg_overhead_ms - P.avg_overhead_ms;
+  rows.push(["Latency", lat.winner,
+    `Average run ${fmtMs(P.avg_wall_ms)} vs ${fmtMs(G.avg_wall_ms)}` +
+    (lat.winner ? ` (${lat.pct.toFixed(0)}% lower).` : ` (about the same, ${lat.pct.toFixed(0)}% apart).`) +
+    ` LangGraph's ${signed(dWall, fmtMs)} difference splits into ${signed(dLlm, fmtMs)} of LLM time and ${signed(dOver, fmtMs)} of framework overhead.` +
+    ` Faster on ${h.faster.plain} vs ${h.faster.langgraph} queries.`]);
+
+  // framework overhead: the only difference that comes from the code itself
+  const ovr = lowerWins(P.avg_overhead_ms, G.avg_overhead_ms);
+  const share = (o) => o.avg_wall_ms ? 100 * o.avg_overhead_ms / o.avg_wall_ms : 0;
+  const negligible = Math.max(share(P), share(G)) < 2;
+  if (!negligible) count(ovr.winner);
+  rows.push(["Framework overhead", ovr.winner,
+    `${fmtMs(P.avg_overhead_ms)} vs ${fmtMs(G.avg_overhead_ms)} per run, which is ${share(P).toFixed(2)}% vs ${share(G).toFixed(2)}% of run time.` +
+    (negligible ? " Negligible next to the time spent waiting on the model." : " Large enough to notice.")]);
+
+  // tool and LLM calls
+  const tools = lowerWins(P.avg_tool_calls, G.avg_tool_calls);
+  count(tools.winner);
+  rows.push(["Tool calls", tools.winner,
+    `${fmtNum(P.avg_tool_calls)} vs ${fmtNum(G.avg_tool_calls)} per run (${P.total_tool_calls} vs ${G.total_tool_calls} in total);` +
+    ` ${fmtNum(P.avg_llm_calls)} vs ${fmtNum(G.avg_llm_calls)} LLM calls per run.` +
+    ` Expected tools used exactly in ${P.tools_match_pct}% vs ${G.tools_match_pct}% of runs.`]);
+
+  // tokens and cost
+  const cost = lowerWins(P.avg_cost_usd, G.avg_cost_usd);
+  count(cost.winner);
+  rows.push(["Cost & tokens", cost.winner,
+    `${fmtUsd(P.avg_cost_usd)} vs ${fmtUsd(G.avg_cost_usd)} per run (${fmtUsd(P.total_cost_usd)} vs ${fmtUsd(G.total_cost_usd)} in total),` +
+    ` ${fmtInt(P.avg_total_tokens)} vs ${fmtInt(G.avg_total_tokens)} tokens per run. Cheaper on ${h.cheaper.plain} vs ${h.cheaper.langgraph} queries.`]);
+
+  // reliability, only when something went wrong
+  const probs = (o) => o.errors + o.turn_limit_hits;
+  if (probs(P) || probs(G)) {
+    const w = probs(P) === probs(G) ? null : probs(P) < probs(G) ? "plain" : "langgraph";
+    count(w);
+    rows.push(["Reliability", w,
+      `${P.errors} vs ${G.errors} crashed runs, ${P.turn_limit_hits} vs ${G.turn_limit_hits} turn-limit stops, ${P.tool_errors} vs ${G.tool_errors} tool errors. Click the ! cells below for details.`]);
+  }
+
+  // queries where the two agents disagreed on correctness or on which tools they used
+  const diffs = s.per_query.filter((q) => q.plain.runs && q.langgraph.runs).map((q) => {
+    const notes = [];
+    if (q.plain.correct / q.plain.runs !== q.langgraph.correct / q.langgraph.runs)
+      notes.push(`correct ${q.plain.correct}/${q.plain.runs} vs ${q.langgraph.correct}/${q.langgraph.runs}`);
+    if (q.plain.tools_used.join() !== q.langgraph.tools_used.join())
+      notes.push(`tools ${q.plain.tools_used.join(", ") || "none"} vs ${q.langgraph.tools_used.join(", ") || "none"}`);
+    return notes.length ? `<li><b>Q${q.query_id}</b> ${esc(q.text)}: ${esc(notes.join("; "))}</li>` : "";
+  }).filter(Boolean);
+
+  // headline and bottom line
+  const headline = accWinner
+    ? `${LABEL[accWinner]} was more accurate: ${P.accuracy}% vs ${G.accuracy}%.`
+    : `Both agents were equally accurate: ${P.accuracy}% vs ${G.accuracy}%.`;
+  const sub = negligible
+    ? `LangGraph's framework overhead was ${fmtMs(Math.max(0, dOver))} per run, under 2% of run time, so differences in speed and cost come from the model's answers, not from the orchestration.`
+    : `Framework overhead was a visible part of run time (${share(P).toFixed(1)}% vs ${share(G).toFixed(1)}%).`;
+  const total = score.plain + score.langgraph;
+  const bottom = total === 0
+    ? "Bottom line: no meaningful difference on these queries. Choose based on how you want to write and maintain the code, not on performance."
+    : score.plain === score.langgraph
+      ? `Bottom line: a split result, ${score.plain} measures each. Neither is clearly better on these queries.`
+      : `Bottom line: ${LABEL[score.plain > score.langgraph ? "plain" : "langgraph"]} came out ahead on ${Math.max(score.plain, score.langgraph)} of the measures above, the other on ${Math.min(score.plain, score.langgraph)}; the rest were ties.`;
+
+  // caveats
+  const caveats = [];
+  if (EXP.meta.status === "running" || EXP.runs.length < (EXP.meta.total || 0)) caveats.push(`Partial results: ${EXP.runs.length} of ${EXP.meta.total} runs done. This summary updates as runs finish.`);
+  if (EXP.meta.fake) caveats.push("Dry run with the fake model: these numbers are not real model behaviour.");
+  if ((EXP.meta.repeats || 1) < 3) caveats.push(`Only ${EXP.meta.repeats || 1} run per query, so small differences may be chance. Use 3 or more runs for a firmer result.`);
+
+  el.innerHTML = `<h2>Verdict <span class="muted small">(${esc(EXP.meta.model_label)} · ${nq} queries compared · ${P.runs} + ${G.runs} runs)</span></h2>
+    <p class="headline">${headline}</p>
+    <p class="muted" style="margin:0 0 12px">${sub}</p>
+    <table>
+      <tr><th>Measure</th><th>Better</th><th>Plain loop vs LangGraph</th></tr>
+      ${rows.map(([m, w, t]) => `<tr><td class="metric">${m}</td><td class="who">${who(w)}</td><td>${t}</td></tr>`).join("")}
+    </table>
+    ${diffs.length ? `<h3 style="margin-top:14px">Where they behaved differently (${diffs.length} of ${s.per_query.length} queries)</h3><ul class="small">${diffs.join("")}</ul>`
+                   : `<p class="small muted" style="margin-top:12px">On every query both agents had the same correctness and used the same tools.</p>`}
+    <p class="bottom">${bottom}</p>
+    ${caveats.length ? `<p class="small warn" style="margin:8px 0 0">${caveats.map(esc).join(" ")}</p>` : ""}`;
+}
+
+function renderExports() {
+  if (!EXP) { $("exports").innerHTML = ""; return; }
+  const id = encodeURIComponent(EXP.meta.id);
+  $("exports").innerHTML = `Download: <a href="/api/experiments/${id}/csv">CSV</a> · <a href="/api/experiments/${id}" download="${esc(EXP.meta.id)}.json">JSON</a>`;
+}
+
+function renderProgress() {
+  const repeats = EXP?.meta.repeats || +$("repeats").value;
+  const runs = EXP?.runs || [];
+  const total = CONFIG.queries.length * repeats * 2;
+  $("pbar").style.width = `${(100 * runs.length / total).toFixed(1)}%`;
+  const head = `<tr><th>#</th><th>Query</th>${AGENTS.map((a) => `<th><span class="swatch s-${a}"></span>${LABEL[a]}</th>`).join("")}</tr>`;
+  const rows = CONFIG.queries.map((q) => {
+    const cells = AGENTS.map((a) => {
+      let html = "";
+      for (let r = 1; r <= repeats; r++) {
+        const run = runs.find((x) => x.agent === a && x.query_id === q.id && x.repeat === r);
+        if (!run) { html += '<span class="cell"></span>'; continue; }
+        const cls = run.error ? "c-err" : run.correct ? "c-ok" : "c-bad";
+        const glyph = run.error ? "!" : run.correct ? "✓" : "✗";
+        html += `<span class="cell done ${cls}" data-agent="${a}" data-q="${q.id}" data-r="${r}"
+          title="${LABEL[a]} · run ${r} · ${fmtMs(run.wall_ms)} · ${run.tool_calls} tool calls">${glyph}</span>`;
+      }
+      return `<td><div class="cells">${html}</div></td>`;
+    }).join("");
+    return `<tr><td>${q.id}</td><td>${esc(q.text)}</td>${cells}</tr>`;
+  }).join("");
+  $("progress").innerHTML = head + rows;
+  $("progress").querySelectorAll(".cell.done").forEach((c) => c.onclick = () => openDrill(c.dataset.agent, +c.dataset.q, +c.dataset.r));
+}
+
+function tile(label, value, sub = "") {
+  return `<div class="tile"><div class="label">${label}</div><div class="value">${value}</div><div class="sub">${sub}</div></div>`;
+}
+
+function renderSummary() {
+  const s = EXP?.summary;
+  if (!s) { $("summary").innerHTML = '<p class="muted">No results yet.</p>'; $("h2h").innerHTML = ""; $("breakdown").innerHTML = ""; return; }
+  $("summary").innerHTML = AGENTS.map((a) => {
+    const o = s.overall[a];
+    return `<div><h3><span class="swatch s-${a}"></span>${LABEL[a]} <span class="muted small">(${o.runs} runs)</span></h3><div class="tiles">
+      ${tile("Accuracy", `${o.accuracy}%`, "answers passing all checks")}
+      ${tile("Expected tools used", `${o.tools_match_pct}%`, "exact match with the expected set")}
+      ${tile("Median latency", fmtMs(o.p50_ms), `95th percentile ${fmtMs(o.p95_ms)}`)}
+      ${tile("Avg LLM calls", fmtNum(o.avg_llm_calls), "per run")}
+      ${tile("Avg tool calls", fmtNum(o.avg_tool_calls), `${o.total_tool_calls} in total`)}
+      ${tile("Avg tokens", fmtInt(o.avg_total_tokens), `in ${fmtInt(o.avg_input_tokens)} · out ${fmtInt(o.avg_output_tokens)}`)}
+      ${tile("Total cost", fmtUsd(o.total_cost_usd), `avg ${fmtUsd(o.avg_cost_usd)} per run`)}
+      ${tile("Framework overhead", fmtMs(o.avg_overhead_ms), "avg per run (wall − LLM − tools)")}
+      ${tile("Errors", `${o.errors}`, `tool errors ${o.tool_errors} · turn limits ${o.turn_limit_hits} · fallbacks ${o.fallbacks}`)}
+    </div></div>`;
+  }).join("");
+
+  const h = s.head_to_head;
+  const names = { faster: "Faster (avg latency)", cheaper: "Cheaper (avg cost)", more_accurate: "More accurate", fewer_tool_calls: "Fewer tool calls" };
+  $("h2h").innerHTML = `<tr><th>Queries where…</th><th class="num">Plain loop</th><th class="num">LangGraph</th><th class="num">Tie</th></tr>` +
+    Object.entries(names).map(([k, label]) => `<tr><td>${label}</td><td class="num">${h[k].plain}</td><td class="num">${h[k].langgraph}</td><td class="num">${h[k].tie}</td></tr>`).join("");
+
+  $("breakdown").innerHTML = `<tr><th>Agent</th><th class="num">Wall time</th><th class="num">LLM time</th><th class="num">Tool time</th><th class="num">Framework overhead</th><th class="num">Overhead share</th></tr>` +
+    AGENTS.map((a) => {
+      const o = s.overall[a];
+      const share = o.avg_wall_ms ? (100 * o.avg_overhead_ms / o.avg_wall_ms).toFixed(2) : "0";
+      return `<tr><td><span class="swatch s-${a}"></span>${LABEL[a]}</td><td class="num">${fmtMs(o.avg_wall_ms)}</td><td class="num">${fmtMs(o.avg_llm_ms)}</td>
+        <td class="num">${fmtMs(o.avg_tool_ms)}</td><td class="num">${fmtMs(o.avg_overhead_ms)}</td><td class="num">${share}%</td></tr>`;
+    }).join("");
+}
+
+// ---------------------------------------------------------------- charts (inline SVG grouped bars)
+const CHARTS = [
+  { key: "wall_ms", title: "Latency per query (wall time)", fmt: fmtMs },
+  { key: "tool_calls", title: "Tool calls per query", fmt: fmtNum },
+  { key: "llm_calls", title: "LLM calls per query", fmt: fmtNum },
+  { key: "total_tokens", title: "Tokens per query (input + output)", fmt: fmtInt },
+  { key: "cost_usd", title: "Cost per query", fmt: fmtUsd },
+  { key: "overhead_ms", title: "Framework overhead per query", fmt: fmtMs },
+];
+
+function niceMax(v) {
+  if (v <= 0) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v))), n = v / p;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p;
+}
+
+function barPath(x, y, w, h, r) {  // rounded data-end, square at the baseline
+  if (h <= 0) return "";
+  r = Math.min(r, w / 2, h);
+  return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
+}
+
+function renderCharts() {
+  const rows = EXP?.summary?.per_query || [];
+  if (!rows.some((r) => r.plain.ok_runs || r.langgraph.ok_runs)) { $("charts").innerHTML = '<p class="muted">Charts appear as runs finish.</p>'; return; }
+  $("charts").innerHTML = CHARTS.map((c, i) => `<div class="chart"><h3>${c.title}</h3><div id="chart-${i}"></div></div>`).join("");
+  CHARTS.forEach((c, i) => drawGrouped($(`chart-${i}`), rows, c));
+}
+
+function drawGrouped(el, rows, chart) {
+  const W = 560, H = 230, L = 64, R = 8, T = 10, B = 28;
+  const pw = W - L - R, ph = H - T - B;
+  const vals = rows.flatMap((r) => AGENTS.map((a) => r[a][chart.key].mean || 0));
+  const max = niceMax(Math.max(...vals));
+  const gw = pw / rows.length, bw = Math.min(18, (gw - 10) / 2);
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(chart.title)}">`;
+  for (let t = 0; t <= 4; t++) {
+    const y = T + ph - (ph * t) / 4;
+    svg += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="var(--grid)" stroke-width="1"/>`;
+    svg += `<text x="${L - 6}" y="${y + 4}" text-anchor="end">${chart.fmt((max * t) / 4)}</text>`;
+  }
+  rows.forEach((r, i) => {
+    const gx = L + i * gw, cx = gx + gw / 2;
+    AGENTS.forEach((a, j) => {
+      const v = r[a][chart.key].mean || 0, h = (v / max) * ph;
+      const x = cx - bw - 1 + j * (bw + 2);  // 2px surface gap between the pair
+      svg += `<path d="${barPath(x, T + ph - h, bw, h, 4)}" fill="var(--series-${j + 1})"/>`;
+    });
+    svg += `<text x="${cx}" y="${H - 10}" text-anchor="middle">Q${r.query_id}</text>`;
+    svg += `<rect x="${gx}" y="${T}" width="${gw}" height="${ph}" fill="transparent" data-i="${i}"/>`;
+  });
+  svg += `<line x1="${L}" x2="${W - R}" y1="${T + ph}" y2="${T + ph}" stroke="var(--text-secondary)" stroke-width="1"/></svg>`;
+  el.innerHTML = svg;
+  el.querySelectorAll("rect[data-i]").forEach((rect) => {
+    rect.addEventListener("mousemove", (e) => {
+      const r = rows[+rect.dataset.i];
+      showTip(e, `<b>Q${r.query_id}</b> ${esc(r.text)}<br>` + AGENTS.map((a, j) => {
+        const st = r[a][chart.key];
+        return `<span class="swatch s-${a}"></span>${LABEL[a]}: <b>${chart.fmt(st.mean)}</b> <span class="muted">(${chart.fmt(st.min)}–${chart.fmt(st.max)}, ${r[a].ok_runs} runs)</span>`;
+      }).join("<br>"));
+    });
+    rect.addEventListener("mouseleave", hideTip);
+  });
+}
+
+function showTip(e, html) {
+  const t = $("tooltip");
+  t.innerHTML = html; t.style.display = "block";
+  const x = Math.min(e.clientX + 14, window.innerWidth - t.offsetWidth - 8);
+  t.style.left = `${x}px`; t.style.top = `${e.clientY + 14}px`;
+}
+function hideTip() { $("tooltip").style.display = "none"; }
+
+// ---------------------------------------------------------------- detail table
+function renderDetail() {
+  const rows = EXP?.summary?.per_query;
+  if (!rows) { $("detail").innerHTML = ""; return; }
+  const span = (st, f) => `${f(st.mean)}<div class="muted small">${f(st.min)}–${f(st.max)}</div>`;
+  const metrics = [["wall_ms", "Latency", fmtMs], ["llm_calls", "LLM calls", fmtNum], ["tool_calls", "Tool calls", fmtNum],
+                   ["total_tokens", "Tokens", fmtInt], ["cost_usd", "Cost", fmtUsd], ["overhead_ms", "Overhead", fmtMs]];
+  $("detail").innerHTML = `<tr><th>Query</th><th>Agent</th><th class="num">Correct</th>${metrics.map((m) => `<th class="num">${m[1]}</th>`).join("")}<th>Tools used</th><th>Answer (run 1)</th></tr>` +
+    rows.map((r) => AGENTS.map((a, j) => {
+      const d = r[a];
+      const exp = new Set(r.expected_tools);
+      const tools = d.tools_used.length ? d.tools_used.map((t) => `<span class="chip ${exp.has(t) ? "" : "warn"}" title="${exp.has(t) ? "expected" : "not expected"}">${esc(t)}</span>`).join(" ") : '<span class="muted">none</span>';
+      const missing = r.expected_tools.filter((t) => !d.tools_used.includes(t));
+      const correctCls = d.runs && d.correct === d.runs ? "ok" : d.correct ? "warn" : "bad";
+      const first = j === 0 ? `<td rowspan="2" class="q"><b>Q${r.query_id}</b> ${esc(r.text)}<div class="muted small">Expected: ${esc(r.expected)} · tools: ${esc(r.expected_tools.join(", ") || "none")}</div></td>` : "";
+      return `<tr>${first}<td><span class="swatch s-${a}"></span>${LABEL[a]}</td>
+        <td class="num check ${correctCls}">${d.correct}/${d.runs}${d.errors ? ` <span class="warn">(${d.errors} err)</span>` : ""}</td>
+        ${metrics.map(([k, , f]) => `<td class="num">${d.ok_runs ? span(d[k], f) : "–"}</td>`).join("")}
+        <td><div class="chips">${tools}</div>${missing.length ? `<div class="small bad">missing: ${esc(missing.join(", "))}</div>` : ""}</td>
+        <td class="small ans">${esc((d.answers[0] || "").slice(0, 220))}</td></tr>`;
+    }).join("")).join("");
+}
+
+// ---------------------------------------------------------------- drill-down
+function openDrill(agent, qid, repeat) {
+  const run = EXP.runs.find((x) => x.agent === agent && x.query_id === qid && x.repeat === repeat);
+  const q = CONFIG.queries.find((x) => x.id === qid);
+  const maxDur = Math.max(1, ...run.trace.map((e) => e.latency_ms ?? e.duration_ms ?? 0));
+  const timeline = run.trace.filter((e) => e.type !== "turn_limit").map((e) => {
+    const isLlm = e.type === "llm_call", dur = isLlm ? e.latency_ms : e.duration_ms;
+    const what = isLlm
+      ? `model call → ${esc(e.stop_reason)}${e.tool_requests.length ? `: ${esc(e.tool_requests.join(", "))}` : ""}<div class="muted">in ${fmtInt(e.input_tokens)} · out ${fmtInt(e.output_tokens)} tokens · ${esc(e.model)}${e.fallback ? " · fallback" : ""}</div>`
+      : `<b>${esc(e.name)}</b>(${esc(JSON.stringify(e.args))})<div class="${e.is_error ? "bad" : "muted"}">→ ${esc(e.output)}</div>`;
+    return `<div class="tl-row"><span class="muted">turn ${e.turn}</span><span>${isLlm ? "LLM" : "Tool"}</span>
+      <div>${what}<div class="tl-bar ${isLlm ? "llm" : e.is_error ? "err" : "tool"}" style="width:${Math.max(0.5, 100 * dur / maxDur)}%"></div></div>
+      <span class="num" style="text-align:right">${fmtMs(dur)}</span></div>`;
+  }).join("");
+  $("drill-body").innerHTML = `
+    <div class="row" style="justify-content:space-between"><h2 style="margin:0"><span class="swatch s-${agent}"></span>${LABEL[agent]} · Q${qid} · run ${repeat}</h2>
+      <button id="drill-close">Close</button></div>
+    <p>${esc(q.text)}</p>
+    <div class="tiles">
+      ${tile("Result", run.error ? '<span class="warn">error</span>' : run.correct ? '<span class="ok">✓ correct</span>' : '<span class="bad">✗ wrong</span>')}
+      ${tile("Wall time", fmtMs(run.wall_ms))}
+      ${tile("LLM time", fmtMs(run.llm_ms), `${run.llm_calls} calls · ${fmtMs(run.llm_min_ms)}–${fmtMs(run.llm_max_ms)}`)}
+      ${tile("Tool time", fmtMs(run.tool_ms), `${run.tool_calls} calls · ${run.tool_errors} errors`)}
+      ${tile("Overhead", fmtMs(run.overhead_ms))}
+      ${tile("Tokens", fmtInt(run.total_tokens), `in ${fmtInt(run.input_tokens)} · out ${fmtInt(run.output_tokens)}`)}
+      ${tile("Cost", fmtUsd(run.cost_usd))}
+      ${tile("Stop reason", esc(run.stop_reason || "–"), run.hit_turn_limit ? "hit turn limit" : "")}
+    </div>
+    <h3 style="margin-top:14px">Checks</h3>
+    ${run.checks.map((c) => `<div class="small ${c.startsWith("PASS") ? "ok" : "bad"}">${esc(c)}</div>`).join("")}
+    <div class="small" style="margin-top:4px">Expected tools: ${esc(run.tools_expected.join(", ") || "none")} · used: ${esc(run.tools_used.join(", ") || "none")}
+      ${run.tools_missing.length ? `<span class="bad"> · missing ${esc(run.tools_missing.join(", "))}</span>` : ""}
+      ${run.tools_extra.length ? `<span class="warn"> · extra ${esc(run.tools_extra.join(", "))}</span>` : ""}</div>
+    <h3 style="margin-top:14px">Timeline</h3>${timeline || '<p class="muted">No events.</p>'}
+    <h3 style="margin-top:14px">Final answer</h3><pre>${esc(run.answer || "(none)")}</pre>
+    ${run.error ? `<h3>Error</h3><pre class="bad">${esc(run.error)}</pre>` : ""}
+    <div class="muted small">Model: ${esc(run.model)} · served by ${esc(run.served_by.join(", ") || "–")} · started ${esc(run.started_at)}</div>`;
+  $("drill").style.display = "block";
+  $("drill-close").onclick = closeDrill;
+}
+function closeDrill() { $("drill").style.display = "none"; }
+$("drill").addEventListener("click", (e) => { if (e.target.id === "drill") closeDrill(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrill(); });
+
+init().catch((e) => setStatus(`<span class="bad">Failed to load: ${esc(e.message)}</span>`));
+</script>
+</body>
+</html>

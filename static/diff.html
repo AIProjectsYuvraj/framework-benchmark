@@ -1,0 +1,688 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Request diff: what each agent framework sends to Claude</title>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --page: #f6f6f4; --surface-1: #ffffff; --surface-2: #f0f0ee; --border: #e2e2df;
+    --text-primary: #191919; --text-secondary: #666666;
+    --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac;
+    --good: #008a17; --critical: #d62f30; --warning: #b77900; --pending: #d9d9d6;
+    --ins: #d7f2dc; --del: #fbdcdc;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) .viz-root {
+      color-scheme: dark;
+      --page: #111111; --surface-1: #191919; --surface-2: #222222; --border: #333333;
+      --text-primary: #efefef; --text-secondary: #9c9c9c;
+      --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b;
+      --good: #0aac23; --critical: #eb6263; --warning: #d28e05; --pending: #3a3a3a;
+      --ins: #12361a; --del: #451b1b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .viz-root { background: var(--page); color: var(--text-primary); min-height: 100vh; padding: 24px; }
+  main { max-width: 1240px; margin: 0 auto; display: grid; gap: 20px; }
+  main > *, .grid > *, .two > * { min-width: 0; }
+  h1 { font-size: 22px; margin: 0; } h2 { font-size: 16px; margin: 0 0 12px; } h3 { font-size: 14px; margin: 18px 0 8px; }
+  p { margin: 0 0 8px; } ul { margin: 4px 0 8px; padding-left: 20px; } li { margin: 3px 0; }
+  .muted { color: var(--text-secondary); } .small { font-size: 12px; }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; } @media (max-width: 900px) { .two { grid-template-columns: 1fr; } }
+  label { display: inline-flex; gap: 6px; align-items: center; max-width: 100%; }
+  select, button { font: inherit; color: inherit; background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; max-width: 100%; }
+  button { cursor: pointer; } button.primary { background: var(--text-primary); color: var(--surface-1); border-color: var(--text-primary); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .banner { padding: 8px 12px; border-radius: 8px; background: var(--surface-2); font-size: 13px; margin-top: 12px; }
+  .ok { color: var(--good); } .bad { color: var(--critical); } .warn { color: var(--warning); }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font-size: 12px; color: var(--text-secondary); font-weight: 600; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .scroll { overflow-x: auto; }
+  pre { white-space: pre-wrap; word-break: break-word; background: var(--surface-2); border-radius: 6px; padding: 8px 10px; margin: 6px 0 0; font: 12px/1.5 ui-monospace, Consolas, monospace; max-height: 480px; overflow: auto; }
+  code { font: 12px ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+  .progress-bar { height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; margin: 8px 0 12px; }
+  .progress-bar > div { height: 100%; background: var(--text-primary); width: 0; transition: width .3s; }
+  .cell { width: 22px; height: 22px; border-radius: 4px; background: var(--pending); display: inline-grid; place-items: center; font-size: 12px; font-weight: 700; color: #fff; }
+  .cell.c-ok { background: var(--good); } .cell.c-bad { background: var(--critical); } .cell.c-err { background: var(--warning); }
+  .cell.done { cursor: pointer; }
+  .fw { background: var(--surface-2); border-radius: 8px; padding: 10px 12px; }
+  .fw .name { font-weight: 650; } .fw .ver { font-size: 12px; color: var(--text-secondary); }
+  /* headline + findings */
+  .headline { font-size: 17px; font-weight: 650; margin: 0 0 6px; }
+  .findings td:first-child { white-space: nowrap; color: var(--text-secondary); width: 1%; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin: 12px 0; }
+  .tile { background: var(--surface-2); border-radius: 8px; padding: 10px 12px; }
+  .tile .label { font-size: 12px; color: var(--text-secondary); } .tile .value { font-size: 19px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .tile .sub { font-size: 12px; color: var(--text-secondary); }
+  /* bars */
+  .bars { display: grid; gap: 6px; }
+  .bar-row { display: grid; grid-template-columns: 190px 1fr 130px; gap: 10px; align-items: center; font-size: 13px; }
+  @media (max-width: 700px) { .bar-row { grid-template-columns: 100px 1fr 90px; } }
+  .bar-track { background: var(--surface-2); border-radius: 4px; height: 18px; }
+  .bar { height: 100%; background: var(--s1); border-radius: 0 4px 4px 0; min-width: 2px; }
+  .stack { display: flex; gap: 2px; height: 20px; }
+  .stack > div { height: 100%; min-width: 0; }
+  .stack > div:last-child { border-radius: 0 4px 4px 0; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); margin: 4px 0 10px; }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: middle; }
+  .c-llm { background: var(--s1); } .c-api { background: var(--s2); } .c-tool { background: var(--s3); } .c-setup { background: var(--s4); } .c-fw { background: var(--s5); }
+  /* timeline */
+  .tl { display: grid; gap: 3px; margin-top: 8px; }
+  .tl-row { display: grid; grid-template-columns: 210px 1fr 80px; gap: 8px; align-items: center; font-size: 12px; }
+  .tl-track { position: relative; height: 14px; background: var(--surface-2); border-radius: 3px; }
+  .tl-track > div { position: absolute; top: 0; bottom: 0; border-radius: 3px; min-width: 2px; }
+  #tooltip { position: fixed; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.12); display: none; max-width: 320px; z-index: 10; }
+  /* diff */
+  .diff { white-space: pre-wrap; word-break: break-word; background: var(--surface-2); border-radius: 6px; padding: 8px 10px; font: 12px/1.6 ui-monospace, Consolas, monospace; max-height: 520px; overflow: auto; }
+  .diff .added { background: var(--ins); border-radius: 2px; }
+  .diff .removed { background: var(--del); text-decoration: line-through; border-radius: 2px; }
+  .legend-ins { background: var(--ins); padding: 0 4px; border-radius: 2px; } .legend-del { background: var(--del); padding: 0 4px; border-radius: 2px; text-decoration: line-through; }
+  details > summary { cursor: pointer; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .tabs button[aria-selected="true"] { background: var(--text-primary); color: var(--surface-1); border-color: var(--text-primary); }
+  .pill { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 999px; background: var(--surface-2); }
+  .hidden { display: none !important; }
+  td.qc { min-width: 130px; font-size: 12px; } td.qtext { min-width: 240px; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+<main>
+  <header>
+    <h1>Request diff: what each agent framework sends to Claude</h1>
+    <p class="muted small" style="margin-top:4px">Five agents, one job. Same model, same system prompt, same 6 tools, same 10 queries. A recording proxy
+      keeps an exact copy of every request each framework sends to the Anthropic API, so anything beyond what the plain loop sends was added by the framework.</p>
+  </header>
+
+  <section class="card hidden" id="summary"></section>
+
+  <section class="card">
+    <h2>What this experiment does</h2>
+    <div class="two">
+      <div>
+        <h3 style="margin-top:0">Built</h3>
+        <ul class="small">
+          <li><b>Five agents with one spec:</b> a hand-written loop, LangGraph, CrewAI, Google ADK and Microsoft Agent Framework. Each gets the same model, system prompt, turn limit and 6 tools, written the way each framework's own docs show. Everything else is left at the framework's defaults, because the defaults are what people ship.</li>
+          <li><b>A recording proxy</b> between every agent and the Anthropic API. It forwards each call unchanged and keeps the exact request: system prompt, messages, tool definitions, settings and headers. API keys are forwarded but never stored.</li>
+          <li><b>The same tool code for everyone:</b> every framework's tools call the plain agent's tool functions, so tool results are identical.</li>
+          <li><b>Automatic answer checks</b> on all 10 queries: numbers, dates, notes written to disk, graceful handling of a missing note.</li>
+        </ul>
+      </div>
+      <div>
+        <h3 style="margin-top:0">Measured, per run</h3>
+        <ul class="small">
+          <li><b>What was sent:</b> every request body and header, compared with the plain loop's for the same query.</li>
+          <li><b>Tokens:</b> the API's own counts, including cached tokens (prompt tokens = fresh + cache read + cache write).</li>
+          <li><b>Where the time went:</b> wall time split into model time, extra API calls, tool time and framework time (setup before the first call, plus time between and after calls). Each framework's first run is shown separately, because it pays one-time start-up costs.</li>
+          <li><b>Tool errors:</b> what a tool returned and what the model was actually told.</li>
+          <li><b>Correctness and cost</b> at list prices.</li>
+        </ul>
+      </div>
+    </div>
+    <p class="small muted" id="facts" style="margin-top:6px"></p>
+  </section>
+
+  <section class="card">
+    <h2>Setup</h2>
+    <div class="row">
+      <label>Model <select id="model"></select></label>
+      <label>Queries <select id="suite">
+        <option value="standard">Standard (10 everyday tasks)</option>
+        <option value="stress">Stress test (5 tasks that hit the defaults)</option></select></label>
+      <label>Runs per query <input id="repeats" type="number" min="1" max="5" value="1" style="width:4em"></label>
+      <label><input id="fake" type="checkbox"> Dry run (proxy answers itself with scripted tool calls, free)</label>
+      <button id="start" class="primary">Run</button>
+      <label>Past runs <select id="history"><option value="">-</option></select></label>
+      <button id="load">Load</button>
+    </div>
+    <p class="small muted" id="suite-note" style="margin:6px 0 0"></p>
+    <div id="status" class="banner">Loading…</div>
+    <h3>Frameworks</h3>
+    <div class="grid" id="frameworks"></div>
+  </section>
+
+  <section class="card">
+    <h2>Progress</h2>
+    <div class="progress-bar"><div id="pbar"></div></div>
+    <div class="small muted" style="margin-bottom:8px"><span class="cell c-ok">✓</span> correct &nbsp; <span class="cell c-bad">✗</span> wrong &nbsp;
+      <span class="cell c-err">!</span> crashed &nbsp; Click a cell for its requests and timeline.</div>
+    <div class="scroll"><table id="progress"></table></div>
+  </section>
+
+  <section class="card">
+    <h2>Tokens and cost</h2>
+    <p class="muted small" id="token-note"></p>
+    <h3>Prompt tokens in the first request (average across queries)</h3>
+    <p class="muted small">Same question, same tools, same prompt. Anything above the plain loop is text the framework added.</p>
+    <div class="bars" id="bars"></div>
+    <h3>All measures</h3>
+    <p class="muted small">Averages per run over runs that finished. Time is the median of warm runs (each framework's first run excluded).</p>
+    <div class="scroll"><table id="overview"></table></div>
+  </section>
+
+  <section class="card">
+    <h2>Where the time goes</h2>
+    <p class="muted small">Average of warm runs. Model time is the time the API took to answer; framework time is everything the framework's own code did.</p>
+    <div class="legend">
+      <span><span class="sw c-llm"></span>Model (messages calls)</span><span><span class="sw c-api"></span>Extra API calls</span>
+      <span><span class="sw c-tool"></span>Tools</span><span><span class="sw c-setup"></span>Framework: setup before first call</span>
+      <span><span class="sw c-fw"></span>Framework: between and after calls</span>
+    </div>
+    <div class="bars" id="stack"></div>
+    <h3>Breakdown table</h3>
+    <div class="scroll"><table id="latency"></table></div>
+    <h3>Why the times differ</h3>
+    <ul class="small" id="latency-notes"></ul>
+  </section>
+
+  <section class="card">
+    <h2>What each framework added</h2>
+    <p class="muted small">Each framework's first request compared with the plain loop's first request for the same query.
+      <span class="legend-ins">added</span> <span class="legend-del">removed</span></p>
+    <div class="tabs" id="tabs" role="tablist"></div>
+    <div id="adds"></div>
+  </section>
+
+  <section class="card">
+    <h2>Per-query results</h2>
+    <p class="muted small">Each cell: result · time · LLM calls / tool calls · prompt tokens. Click a cell for details.</p>
+    <div class="scroll"><table id="perquery"></table></div>
+  </section>
+
+  <section class="card" id="raw-card">
+    <h2>Run detail: timeline and raw requests</h2>
+    <div class="row">
+      <label>Framework <select id="raw-fw"></select></label>
+      <label>Query <select id="raw-q"></select></label>
+      <label>Run <select id="raw-rep"><option value="1">1</option></select></label>
+      <button id="raw-load">Show</button>
+    </div>
+    <div id="raw"></div>
+  </section>
+</main>
+<div id="tooltip"></div>
+</div>
+
+<script>
+{
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const num = (v, d = 0) => v == null ? "–" : (+v).toLocaleString(undefined, { maximumFractionDigits: d });
+const ms = (v) => v == null ? "–" : v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${(+v).toFixed(v < 10 ? 1 : 0)} ms`;
+const usd = (v) => v == null ? "–" : `$${(+v).toFixed(5)}`;
+const signed = (v) => v == null ? "–" : `${v > 0 ? "+" : v < 0 ? "−" : "±"}${num(Math.abs(v))}`;
+const pct = (a, b) => b ? `${a >= b ? "+" : "−"}${Math.abs(100 * (a - b) / b).toFixed(0)}%` : "";
+const json = (v) => esc(JSON.stringify(v, null, 2));
+
+let CONFIG = null, DATA = null, timer = null, tab = null;
+const FW = () => Object.keys(CONFIG.frameworks);
+const LABEL = (fw) => CONFIG.frameworks[fw]?.label || fw;
+const A = () => DATA?.analysis;
+const SUITE = () => DATA?.suite || $("suite").value;
+const QS = () => CONFIG.suites[SUITE()];
+const REPEATS = () => DATA?.repeats || Number($("repeats").value) || 1;
+const ALLQ = () => Object.values(CONFIG.suites).flat();
+const d1 = (v) => v == null ? "–" : String(Math.round(v * 10) / 10);
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
+  return res.json();
+}
+const setStatus = (html) => $("status").innerHTML = html;
+
+function showTip(e, html) { const t = $("tooltip"); t.innerHTML = html; t.style.display = "block";
+  t.style.left = `${Math.min(e.clientX + 14, innerWidth - t.offsetWidth - 8)}px`; t.style.top = `${Math.min(e.clientY + 14, innerHeight - t.offsetHeight - 8)}px`; }
+const hideTip = () => $("tooltip").style.display = "none";
+function bindTips(root) { root.querySelectorAll("[data-tip]").forEach((el) => { el.onmousemove = (e) => showTip(e, el.dataset.tip); el.onmouseleave = hideTip; }); }
+
+async function init() {
+  CONFIG = await api("/api/config");
+  for (const [id, m] of Object.entries(CONFIG.models)) $("model").add(new Option(m.label, id));
+  $("model").value = "claude-haiku-5-5";
+  $("fake").checked = CONFIG.default_fake;
+  $("start").onclick = start;
+  $("suite").onchange = () => { if (!DATA || DATA.status !== "running") { DATA = null; render(); } setupLabels(); };
+  $("repeats").oninput = setupLabels;
+  $("load").onclick = () => $("history").value && load($("history").value);
+  $("raw-load").onclick = showRaw;
+  for (const fw of FW()) $("raw-fw").add(new Option(LABEL(fw), fw));
+  renderFrameworks(CONFIG.frameworks);
+  setupLabels();
+  await refreshHistory();
+  if (CONFIG.running) poll(CONFIG.running);
+  else setStatus("Ready. Tick “Dry run” to check everything works for free, then run it for real.");
+  render();
+}
+
+function setupLabels() {
+  const n = CONFIG.suites[$("suite").value].length, r = Math.min(5, Math.max(1, Number($("repeats").value) || 1));
+  $("start").textContent = `Run ${n} queries × ${FW().length} frameworks${r > 1 ? ` × ${r} runs` : ""} (${n * FW().length * r} runs)`;
+  $("suite-note").textContent = $("suite").value === "stress"
+    ? "Stress test: two long answers (does a framework's default max_tokens cut them off?) and three tools that raise exceptions instead of returning an error message (what does each framework do with a crash?). Plain loop and LangGraph catch tool errors themselves, as they were written to; the three frameworks get the raw exception. 3 runs per query is a good choice."
+    : "Standard: the 10 everyday queries from the benchmark. Tool errors are returned as text, the same way for every framework.";
+}
+
+function syncRunPickers() {
+  const qs = QS(), cur = $("raw-q").value, reps = REPEATS();
+  $("raw-q").innerHTML = qs.map((q) => `<option value="${q.id}">Q${q.id}: ${esc(q.text)}</option>`).join("");
+  if (qs.some((q) => String(q.id) === cur)) $("raw-q").value = cur;
+  const rc = $("raw-rep").value;
+  $("raw-rep").innerHTML = Array.from({ length: reps }, (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join("");
+  if (Number(rc) <= reps) $("raw-rep").value = rc;
+}
+
+function renderFrameworks(info) {
+  $("frameworks").innerHTML = FW().map((fw) => {
+    const f = info[fw];
+    const ver = f.installed ? `<span class="ok">v${esc(f.version || "?")}</span>` : `<span class="bad">not installed (pip install ${esc(f.package)})</span>`;
+    return `<div class="fw"><div class="name">${esc(f.label)}</div><div class="ver">${ver}</div><div class="small muted">${esc(f.how)}</div></div>`;
+  }).join("");
+}
+
+async function refreshHistory() {
+  const list = await api("/api/diffs");
+  $("history").innerHTML = '<option value="">-</option>' + list.map((r) =>
+    `<option value="${esc(r.id)}">${esc(r.started_at)} · ${esc(r.suite || "standard")}${(r.repeats || 1) > 1 ? ` ×${r.repeats}` : ""} · ${esc(r.model_label)}${r.fake ? " · dry run" : ""} · ${esc(r.status)} (${r.done}/${r.total})</option>`).join("");
+}
+
+async function start() {
+  try {
+    const { id } = await api("/api/diff", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: $("model").value, fake: $("fake").checked, suite: $("suite").value,
+        repeats: Math.min(5, Math.max(1, Number($("repeats").value) || 1)) }) });
+    poll(id);
+  } catch (e) { setStatus(`<span class="bad">Could not start: ${esc(e.message)}</span>`); }
+}
+
+function poll(id) {
+  clearTimeout(timer);
+  $("start").disabled = true;
+  const tick = async () => {
+    try { DATA = await api(`/api/diff/${encodeURIComponent(id)}`); } catch (e) { setStatus(`<span class="bad">${esc(e.message)}</span>`); return; }
+    render();
+    if (DATA.status === "running") {
+      setStatus(`Running <b>${esc(DATA.id)}</b>: ${DATA.done} / ${DATA.total} runs done${DATA.current ? ` · now: ${esc(DATA.current)}` : ""}…`);
+      timer = setTimeout(tick, 2000);
+    } else { $("start").disabled = false; describe(); refreshHistory(); }
+  };
+  tick();
+}
+
+async function load(id) {
+  clearTimeout(timer);
+  DATA = await api(`/api/diff/${encodeURIComponent(id)}`);
+  $("start").disabled = false;
+  render(); describe();
+}
+
+function describe() {
+  const err = DATA.error ? ` <span class="bad">Error: ${esc(DATA.error)}</span>` : "";
+  $("suite").value = DATA.suite || "standard"; $("repeats").value = DATA.repeats || 1; setupLabels();
+  setStatus(`Showing <b>${esc(DATA.id)}</b> · ${esc(DATA.model_label)}${DATA.fake ? ' · <span class="warn">dry run</span>' : ""} · ${esc(DATA.status)} (${DATA.done}/${DATA.total}).${err}`);
+}
+
+function render() {
+  if (DATA?.frameworks) renderFrameworks(DATA.frameworks);
+  syncRunPickers();
+  renderSummary(); renderFacts(); renderProgress(); renderTokens(); renderLatency(); renderAdds(); renderPerQuery();
+}
+
+// ---------------------------------------------------------------- summary
+const changed = (a) => a && (a.param_diff.length || a.tool_diff.length || a.system_segments.some(([o]) => o !== "same")
+  || a.user_segments.some(([o]) => o !== "same"));
+
+function renderSummary() {
+  const el = $("summary"), an = A();
+  if (!an || !DATA.analysis.rows.length) { el.classList.add("hidden"); return; }
+  el.classList.remove("hidden");
+  const m = an.metrics, adds = an.adds, fws = FW().filter((fw) => m[fw].runs);
+  const others = fws.filter((fw) => fw !== "plain");
+  const same = others.filter((fw) => adds[fw] && !changed(adds[fw]));
+  const diff = others.filter((fw) => adds[fw] && changed(adds[fw]));
+  const base = m.plain;
+  const headline = same.length && diff.length
+    ? `${same.map(LABEL).join(" and ")} sent exactly what the plain loop sent. ${diff.map(LABEL).join(", ")} each changed the request.`
+    : diff.length ? `Every framework changed the request: ${diff.map(LABEL).join(", ")}.` : "No framework changed the request.";
+
+  const rows = [];
+  // prompt size
+  rows.push(["Prompt size", others.map((fw) => `<b>${esc(LABEL(fw))}</b> ${signed(m[fw].extra_first_call_tokens)} tokens in the first request, ${signed(m[fw].extra_prompt_tokens_per_run)} per run`).join("; ")
+    + ` (compared with the plain loop on the same queries; the plain loop uses ${num(base.avg_first_call_prompt_tokens)} and ${num(base.avg_prompt_tokens)}).`]);
+  // settings
+  const settings = diff.map((fw) => {
+    const p = adds[fw].param_diff.map((d) => `${d.key} ${JSON.stringify(d.this ?? "removed")}`);
+    const tools = adds[fw].tool_diff.length ? `${adds[fw].tool_diff.length} tool definitions rewritten` : "";
+    const sys = adds[fw].system_segments.filter(([o]) => o === "added").map(([, t]) => t.trim()).filter(Boolean);
+    const usr = adds[fw].user_segments.some(([o]) => o === "added") ? "question wrapped in a task template" : "";
+    return `<b>${esc(LABEL(fw))}</b>: ${esc([...p, tools, sys.length ? "system prompt extended" : "", usr].filter(Boolean).join(", "))}`;
+  });
+  if (settings.length) rows.push(["What changed", settings.join("<br>")]);
+  // accuracy
+  rows.push(["Correct answers", fws.map((fw) => {
+    const x = m[fw]; const wrong = x.wrong_queries.length ? ` <span class="muted">(missed Q${x.wrong_queries.join(", Q")})</span>` : "";
+    return `<b>${esc(LABEL(fw))}</b> ${x.correct}/${x.runs}${x.errors ? ` <span class="warn">${x.errors} crashed</span>` : ""}${wrong}`;
+  }).join("; ") + "."]);
+  // speed
+  const bySpeed = [...fws].filter((fw) => m[fw].median_wall_ms != null).sort((a, b) => m[a].median_wall_ms - m[b].median_wall_ms);
+  if (bySpeed.length) rows.push(["Speed (median, warm)", bySpeed.map((fw) => `<b>${esc(LABEL(fw))}</b> ${ms(m[fw].median_wall_ms)}`).join(" · ")
+    + `. ${latencyReason(m, fws)}`]);
+  // cold start
+  const coldFws = fws.filter((fw) => m[fw].cold_framework_ms != null && m[fw].breakdown?.framework_ms != null);
+  const startup = coldFws.filter((fw) => m[fw].cold_framework_ms > 3 * Math.max(m[fw].breakdown.framework_ms, 20));
+  rows.push(["First run (start-up)", startup.length
+    ? startup.map((fw) => `<b>${esc(LABEL(fw))}</b> ${ms(m[fw].cold_framework_ms)} on its first run vs ${ms(m[fw].breakdown.framework_ms)} later`).join(" · ")
+      + ". Paid once per server process (imports, client set-up)."
+    : "No start-up cost visible: the frameworks were already loaded by an earlier run in this server process (for example a dry run). To measure start-up, restart the server and make the real run the first one."]);
+  // cost
+  const cached = fws.filter((fw) => m[fw].cache_share > 0);
+  rows.push(["Cost", fws.map((fw) => `<b>${esc(LABEL(fw))}</b> ${usd(m[fw].total_cost_usd)}`).join(" · ")
+    + (cached.length ? `. ${cached.map((fw) => `${esc(LABEL(fw))} turns on prompt caching by itself (${m[fw].cache_share}% of its prompt tokens were cached), which lowers its price per token`).join("; ")}.` : ".")]);
+  // extra API calls
+  const extra = fws.filter((fw) => m[fw].other_api_calls);
+  if (extra.length) rows.push(["Extra API calls", extra.map((fw) => `<b>${esc(LABEL(fw))}</b> made ${m[fw].other_api_calls} calls to ${m[fw].other_paths.map((p) => `<code>${esc(p)}</code>`).join(", ")} on top of the model calls`).join("; ") + "."]);
+  // tool errors
+  const eh = an.error_handling;
+  const ehRows = fws.filter((fw) => eh[fw]?.count);
+  if (ehRows.length) rows.push(["When a tool fails", ehRows.map((fw) => {
+    const e = eh[fw];
+    const msg = e.message_passed === e.count ? "passes the error message on" : e.message_passed ? `passes the message on ${e.message_passed} of ${e.count} times` : '<span class="bad">hides the error message</span>';
+    return `<b>${esc(LABEL(fw))}</b> ${msg}${e.flagged ? `, flags it as an error (is_error) ${e.flagged}/${e.count}` : ", does not flag it as an error"}`;
+  }).join("; ") + "."]);
+
+  if (SUITE() === "stress") rows.unshift(...stressRows(an, fws));
+
+  const caveats = [];
+  if (DATA.status === "running") caveats.push(`Partial results: ${DATA.done} of ${DATA.total} runs.`);
+  const crashed = fws.filter((fw) => m[fw].errors);
+  if (crashed.length) caveats.push(`${crashed.map(LABEL).join(", ")} crashed on some runs; their time, token and cost figures cover only the runs that finished, so they are not comparable with the others.`);
+  if (DATA.rescored_at) caveats.push(`Answers were re-checked on ${DATA.rescored_at} with updated checks (no new API calls).`);
+  if (DATA.fake) caveats.push("Dry run: the proxy answered with scripted replies, so correctness, timing and token counts are not real. The requests themselves are real: that is what each framework builds.");
+  caveats.push(REPEATS() > 1
+    ? `${REPEATS()} runs per query and one model. A framework that fails 3/3 times has a real problem; 1/3 may be the model's randomness. Request differences are not chance: they are the same on every run.`
+    : "One run per query and one model, so correctness and speed differences of one or two queries may be chance. The request differences are not chance: they are the same on every query.");
+
+  el.innerHTML = `<h2>Summary <span class="muted small">(${esc(DATA.model_label)} · ${DATA.done} runs · ${esc(DATA.started_at)})</span></h2>
+    <p class="headline">${esc(headline)}</p>
+    <div class="tiles">${fws.map((fw) => `<div class="tile"><div class="label">${esc(LABEL(fw))}</div>
+      <div class="value">${m[fw].correct}/${m[fw].runs} correct</div>
+      <div class="sub">${ms(m[fw].median_wall_ms)} median · ${num(m[fw].avg_prompt_tokens)} prompt tokens/run · ${usd(m[fw].total_cost_usd)}${m[fw].errors
+        ? `<br><span class="warn">Time and tokens: the ${m[fw].runs - m[fw].errors} runs that finished only</span>` : ""}</div></div>`).join("")}</div>
+    <table class="findings">${rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("")}</table>
+    <p class="small warn" style="margin:10px 0 0">${caveats.map(esc).join(" ")}</p>`;
+}
+
+// what happened on the stress queries, framework by framework
+function stressRows(an, fws) {
+  const pq = an.per_query, m = an.metrics, out = [];
+  const cell = (q, fw) => q[fw];
+  const long = pq.filter((q) => q.query_id === 101 || q.query_id === 102);
+  if (long.length) out.push(["Long answers (Q101–102)", fws.map((fw) => {
+    const xs = long.map((q) => cell(q, fw)).filter(Boolean);
+    const n = xs.reduce((s, x) => s + x.runs, 0), cut = xs.reduce((s, x) => s + x.truncated, 0);
+    const words = xs.map((x) => x.answer_words).filter((v) => v != null);
+    const mt = m[fw].max_tokens_sent;
+    return `<b>${esc(LABEL(fw))}</b> ${cut ? `<span class="bad">cut off ${cut}/${n}</span>` : `<span class="ok">never cut off (0/${n})</span>`}`
+      + `${mt != null ? `, sends max_tokens ${num(mt)}` : ""}${words.length ? `, about ${num(Math.round(words.reduce((a, b) => a + b, 0) / words.length))} words` : ""}`;
+  }).join("<br>")]);
+  const failing = pq.filter((q) => q.query_id >= 103);
+  if (failing.length) out.push(["Tool raises an exception (Q103–105)", fws.map((fw) => {
+    const xs = failing.map((q) => [q.query_id, cell(q, fw)]).filter(([, x]) => x);
+    const n = xs.reduce((s, [, x]) => s + x.runs, 0), ok = xs.reduce((s, [, x]) => s + x.correct, 0), crash = xs.reduce((s, [, x]) => s + x.crashed, 0);
+    const detail = xs.map(([id, x]) => `Q${id} ${x.correct}/${x.runs}`).join(", ");
+    const how = fw === "plain" || fw === "langgraph" ? " <span class=\"muted\">(catches errors itself)</span>" : "";
+    return `<b>${esc(LABEL(fw))}</b>${how} ${ok}/${n} handled well${crash ? `, <span class="bad">the whole run crashed ${crash} times</span>` : ""} <span class="muted">(${detail})</span>`;
+  }).join("<br>")]);
+  const eh = an.error_handling;
+  const seen = fws.filter((fw) => eh[fw]?.examples?.length);
+  if (seen.length) out.push(["What the model was told", seen.map((fw) => {
+    const e = eh[fw].examples.find((x) => x.model_saw != null) || eh[fw].examples[0];
+    return `<b>${esc(LABEL(fw))}</b>: <code>${esc(e.model_saw == null ? "(nothing: the run stopped)" : String(e.model_saw).slice(0, 120))}</code>`;
+  }).join("<br>")]);
+  return out;
+}
+
+function latencyReason(m, fws) {
+  const parts = [], modelBound = [];
+  for (const fw of fws) {
+    const b = m[fw].breakdown; if (!b || b.llm_ms == null) continue;
+    const total = (b.llm_ms || 0) + (b.other_api_ms || 0) + (b.tool_ms || 0) + (b.framework_ms || 0);
+    const share = (v) => total ? Math.round(100 * (v || 0) / total) : 0;
+    if (share(b.other_api_ms) >= 10) parts.push(`${LABEL(fw)} spends ${share(b.other_api_ms)}% of its time on extra API calls`);
+    if (share(b.framework_ms) >= 10) parts.push(`${LABEL(fw)} spends ${share(b.framework_ms)}% in its own code`);
+    if (share(b.llm_ms) >= 90) modelBound.push(LABEL(fw));
+  }
+  const extraCalls = fws.filter((fw) => m.plain.avg_llm_calls != null && m[fw].avg_llm_calls - m.plain.avg_llm_calls >= 0.3);
+  if (extraCalls.length) parts.push(`${extraCalls.map(LABEL).join(" and ")} make${extraCalls.length === 1 ? "s" : ""} more model calls per run`);
+  const rest = modelBound.length ? ` For ${modelBound.join(", ")}, the model is 90% or more of run time, so their gaps come from the model's answers, not the framework.` : "";
+  return esc((parts.length ? parts.join("; ") + "." : "") + rest);
+}
+
+function renderFacts() {
+  if (!DATA) { $("facts").textContent = ""; return; }
+  const f = DATA.frameworks || CONFIG.frameworks;
+  $("facts").innerHTML = `This run: ${esc(DATA.model_label)}, ${esc(SUITE())} queries, ${QS().length} queries × ${FW().length} frameworks, ${REPEATS() > 1 ? `${REPEATS()} runs each` : "one run each"}, started ${esc(DATA.started_at)}. Versions: ${FW().map((fw) => `${esc(f[fw].label)} ${esc(f[fw].version || "?")}`).join(", ")}.`;
+}
+
+// ---------------------------------------------------------------- progress
+function renderProgress() {
+  const rows = A()?.rows || [];
+  const reps = REPEATS(), total = QS().length * FW().length * reps;
+  $("pbar").style.width = `${(100 * rows.length / total).toFixed(1)}%`;
+  $("progress").innerHTML = `<tr><th>#</th><th>Query</th>${FW().map((fw) => `<th>${esc(LABEL(fw))}</th>`).join("")}</tr>` +
+    QS().map((q) => `<tr><td>${q.id}</td><td>${esc(q.text)}</td>${FW().map((fw) => `<td style="white-space:nowrap">${Array.from({ length: reps }, (_, i) => {
+      const r = rows.find((x) => x.framework === fw && x.query_id === q.id && (x.repeat || 1) === i + 1);
+      if (!r) return '<span class="cell"></span>';
+      const cls = r.error ? "c-err" : r.correct ? "c-ok" : "c-bad";
+      const tip = `Run ${i + 1}: ` + (r.error ? r.error : `${r.llm_calls} LLM calls · ${r.tool_calls} tool calls · ${num(r.prompt_tokens)} prompt tokens · ${ms(r.wall_ms)}${r.truncated ? " · cut off at max_tokens" : ""}`);
+      return `<span class="cell done ${cls}" data-fw="${fw}" data-q="${q.id}" data-rep="${i + 1}" title="${esc(tip)}">${r.error ? "!" : r.correct ? "✓" : "✗"}</span>`;
+    }).join(" ")}</td>`).join("")}</tr>`).join("");
+  $("progress").querySelectorAll(".cell.done").forEach((c) => c.onclick = () => openRun(c.dataset.fw, c.dataset.q, c.dataset.rep));
+}
+
+function openRun(fw, qid, rep) {
+  $("raw-fw").value = fw; $("raw-q").value = qid; $("raw-rep").value = rep || 1; showRaw();
+  $("raw-card").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+// ---------------------------------------------------------------- tokens
+function renderTokens() {
+  const m = A()?.metrics;
+  if (!m || !A().rows.length) { $("bars").innerHTML = '<p class="muted">No results yet.</p>'; $("overview").innerHTML = ""; $("token-note").textContent = ""; return; }
+  $("token-note").innerHTML = DATA.fake ? '<span class="warn">Dry run: token counts are estimates (request size ÷ 4), not real counts.</span>'
+    : "Token counts are the API's own counts. Prompt tokens include cached tokens.";
+  const max = Math.max(1, ...FW().map((fw) => m[fw].avg_first_call_prompt_tokens || 0));
+  $("bars").innerHTML = FW().map((fw) => {
+    const v = m[fw].avg_first_call_prompt_tokens;
+    const extra = fw === "plain" ? "" : ` (${signed(m[fw].extra_first_call_tokens)})`;
+    return `<div class="bar-row"><div>${esc(LABEL(fw))}</div><div class="bar-track"><div class="bar" style="width:${v ? (100 * v / max).toFixed(1) : 0}%"
+      data-tip="${esc(`${LABEL(fw)}: ${num(v)} prompt tokens in the first request`)}"></div></div>
+      <div class="num">${v == null ? '<span class="muted">no data</span>' : num(v) + extra}</div></div>`;
+  }).join("");
+  bindTips($("bars"));
+  const cols = [["Finished", (x) => `${x.runs - x.errors} / ${x.runs}`], ["Correct", (x) => `${x.correct} / ${x.runs}`],
+    ["LLM calls", (x) => num(x.avg_llm_calls, 2)], ["Tool calls", (x) => num(x.avg_tool_calls, 2)], ["Extra API calls", (x) => num(x.other_api_calls)],
+    ["First-request prompt", (x) => num(x.avg_first_call_prompt_tokens)], ["Prompt tokens / run", (x) => num(x.avg_prompt_tokens)],
+    ["vs plain", (x) => signed(x.extra_prompt_tokens_per_run)], ["Cached", (x) => `${x.cache_share}%`], ["Output tokens", (x) => num(x.avg_output_tokens)],
+    ["Median time", (x) => ms(x.median_wall_ms)], ["Cost / run", (x) => usd(x.avg_cost_usd)], ["Total cost", (x) => usd(x.total_cost_usd)]];
+  $("overview").innerHTML = `<tr><th>Framework</th>${cols.map(([h]) => `<th class="num">${h}</th>`).join("")}</tr>` +
+    FW().map((fw) => `<tr><td>${esc(LABEL(fw))}</td>${cols.map(([, f]) => `<td class="num">${f(m[fw])}</td>`).join("")}</tr>`).join("");
+}
+
+// ---------------------------------------------------------------- latency
+function parts(b) {
+  const hasSplit = b.setup_ms != null && b.between_ms != null;
+  return [["c-llm", "Model", b.llm_ms], ["c-api", "Extra API calls", b.other_api_ms], ["c-tool", "Tools", b.tool_ms],
+    ...(hasSplit ? [["c-setup", "Framework: setup", b.setup_ms], ["c-fw", "Framework: between calls", b.between_ms]]
+                 : [["c-fw", "Framework (total)", b.framework_ms]])];
+}
+
+function renderLatency() {
+  const m = A()?.metrics;
+  if (!m || !A().rows.length) { $("stack").innerHTML = '<p class="muted">No results yet.</p>'; $("latency").innerHTML = ""; $("latency-notes").innerHTML = ""; return; }
+  const fws = FW().filter((fw) => m[fw].breakdown?.llm_ms != null);
+  const total = (fw) => parts(m[fw].breakdown).reduce((s, [, , v]) => s + (v || 0), 0);
+  const max = Math.max(1, ...fws.map(total));
+  $("stack").innerHTML = fws.map((fw) => {
+    const segs = parts(m[fw].breakdown).filter(([, , v]) => v > 0).map(([cls, name, v]) =>
+      `<div class="${cls}" style="width:${(100 * v / max).toFixed(2)}%" data-tip="${esc(`${LABEL(fw)} · ${name}: ${ms(v)} (${(100 * v / total(fw)).toFixed(1)}%)`)}"></div>`).join("");
+    return `<div class="bar-row"><div>${esc(LABEL(fw))}</div><div class="stack">${segs}</div><div class="num">${ms(total(fw))}</div></div>`;
+  }).join("");
+  bindTips($("stack"));
+  $("latency").innerHTML = `<tr><th>Framework</th><th class="num">Median run</th><th class="num">Fastest–slowest</th><th class="num">Model</th><th class="num">Extra API calls</th>
+    <th class="num">Tools</th><th class="num">Framework total</th><th class="num">…setup</th><th class="num">…between calls</th><th class="num">Framework share</th><th class="num">First run</th></tr>` +
+    FW().map((fw) => { const x = m[fw], b = x.breakdown; const t = total(fw);
+      return `<tr><td>${esc(LABEL(fw))}</td><td class="num">${ms(x.median_wall_ms)}</td><td class="num">${ms(x.min_wall_ms)}–${ms(x.max_wall_ms)}</td>
+        <td class="num">${ms(b.llm_ms)}</td><td class="num">${ms(b.other_api_ms)}</td><td class="num">${ms(b.tool_ms)}</td><td class="num">${ms(b.framework_ms)}</td>
+        <td class="num">${ms(b.setup_ms)}</td><td class="num">${ms(b.between_ms)}</td><td class="num">${t ? (100 * (b.framework_ms || 0) / t).toFixed(1) + "%" : "–"}</td>
+        <td class="num" title="Q${x.cold_query_id}: ${ms(x.cold_wall_ms)} in total">${ms(x.cold_framework_ms)} framework</td></tr>`; }).join("");
+  const notes = [];
+  for (const fw of fws) {
+    const x = m[fw], b = x.breakdown, t = total(fw);
+    const bits = [`model ${(100 * (b.llm_ms || 0) / t).toFixed(0)}% across ${num(x.avg_llm_calls, 1)} calls`];
+    if (b.other_api_ms) bits.push(`extra API calls ${ms(b.other_api_ms)} (${x.other_paths.map(esc).join(", ")})`);
+    bits.push(`own code ${ms(b.framework_ms)}`);
+    if (x.cold_framework_ms != null && b.framework_ms != null && x.cold_framework_ms > 3 * (b.framework_ms || 1))
+      bits.push(`first run ${ms(x.cold_framework_ms)} of start-up (imports and set-up, paid once)`);
+    notes.push(`<li><b>${esc(LABEL(fw))}</b>: ${bits.join("; ")}.</li>`);
+  }
+  notes.push('<li class="muted">Model time grows with the number of model calls and the length of the answer, and it varies from call to call, so one run per query shows the direction, not a precise gap.</li>');
+  $("latency-notes").innerHTML = notes.join("");
+}
+
+// ---------------------------------------------------------------- what each framework added
+const segs = (list) => `<div class="diff">${list.map(([op, t]) => op === "same" ? esc(t) : `<span class="${op}">${esc(t)}</span>`).join("")}</div>`;
+const val = (v) => v === undefined || v === null ? '<span class="muted">not sent</span>' : `<code>${esc(typeof v === "string" ? v : JSON.stringify(v))}</code>`;
+
+function renderAdds() {
+  const adds = A()?.adds;
+  const fws = FW().filter((fw) => fw !== "plain");
+  if (!adds) { $("tabs").innerHTML = ""; $("adds").innerHTML = '<p class="muted">No results yet.</p>'; return; }
+  if (!tab || !fws.includes(tab)) tab = fws[0];
+  $("tabs").innerHTML = fws.map((fw) => `<button role="tab" aria-selected="${fw === tab}" data-fw="${fw}">${esc(LABEL(fw))}</button>`).join("");
+  $("tabs").querySelectorAll("button").forEach((b) => b.onclick = () => { tab = b.dataset.fw; renderAdds(); });
+  const a = adds[tab], base = adds.plain, m = A().metrics[tab], eh = A().error_handling?.[tab];
+  if (!a) {
+    const r = A().rows.find((x) => x.framework === tab && x.error);
+    $("adds").innerHTML = `<p class="muted">No request captured for ${esc(LABEL(tab))} yet.${r ? ` Last error: <span class="bad">${esc(r.error)}</span>` : ""}</p>`;
+    return;
+  }
+  const q = ALLQ().find((x) => x.id === a.query_id);
+  $("adds").innerHTML = `
+    <p class="small muted">Compared on Q${a.query_id}: “${esc(q?.text)}”. Endpoint <code>${esc(a.endpoint)}</code>${a.streamed ? ' · <span class="pill">streams responses</span>' : ""}
+      · ${a.messages_in_first_request} message(s) in the first request · ${a.tool_count} tools sent.</p>
+    <div class="row small" style="margin-bottom:6px">
+      <span>First-request prompt tokens: <b>${num(m.avg_first_call_prompt_tokens)}</b> vs plain ${num(A().metrics.plain.avg_first_call_prompt_tokens)} (${signed(m.extra_first_call_tokens)})</span>
+      <span>System prompt: <b>${num(a.system_chars)}</b> characters vs plain ${num(base?.system_chars)}</span>
+      ${m.cache_share ? `<span>Prompt caching: <b>${m.cache_share}%</b> of prompt tokens cached</span>` : ""}
+    </div>
+
+    <h3>Settings</h3>
+    ${a.param_diff.length ? `<div class="scroll"><table><tr><th>Setting</th><th>Plain loop</th><th>${esc(LABEL(tab))}</th></tr>
+      ${a.param_diff.map((d) => `<tr><td><code>${esc(d.key)}</code></td><td>${val(d.plain)}</td><td>${val(d.this)}</td></tr>`).join("")}</table></div>`
+      : '<p class="muted small">Same settings as the plain loop.</p>'}
+
+    <h3>System prompt ${a.system_varies_by_query ? '<span class="pill warn">changes from query to query</span>' : ""}</h3>
+    ${segs(a.system_segments)}
+
+    <h3>First user message</h3>
+    ${segs(a.user_segments)}
+
+    <h3>Tool definitions</h3>
+    ${a.tool_diff.length ? a.tool_diff.map((t) => `<details><summary><code>${esc(t.name)}</code> · ${esc(t.status)}${t.status === "changed"
+        ? ` (${[t.description_changed && "description", t.schema_changed && "parameters", t.extra_keys?.length && "extra fields: " + t.extra_keys.join(", ")].filter(Boolean).join(", ")})` : ""}</summary>
+        <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))"><div><div class="small muted">Plain loop</div><pre>${json(t.plain)}</pre></div>
+        <div><div class="small muted">${esc(LABEL(tab))}</div><pre>${json(t.this)}</pre></div></div></details>`).join("")
+      : '<p class="muted small">Tool definitions are identical to the plain loop.</p>'}
+
+    <h3>When a tool fails</h3>
+    ${eh?.count ? `<div class="scroll"><table><tr><th>Query</th><th>Tool</th><th>The tool returned</th><th>The model was told</th><th>Flagged as error</th></tr>
+      ${eh.examples.map((e) => `<tr><td>Q${e.query_id}</td><td><code>${esc(e.tool)}</code></td><td><code>${esc(e.tool_output)}</code></td>
+        <td><code>${esc(e.model_saw ?? "(not found)")}</code></td><td>${e.flagged ? "yes" : "no"}</td></tr>`).join("")}</table></div>`
+      : '<p class="muted small">No tool errors in this run (or this result file predates tool tracing).</p>'}
+
+    <h3>Headers</h3>
+    ${a.header_diff.length ? `<div class="scroll"><table><tr><th>Header</th><th>Plain loop</th><th>${esc(LABEL(tab))}</th></tr>
+      ${a.header_diff.map((d) => `<tr><td><code>${esc(d.key)}</code></td><td>${val(d.plain)}</td><td>${val(d.this)}</td></tr>`).join("")}</table></div>`
+      : '<p class="muted small">No differences in Anthropic headers.</p>'}
+    ${m.other_paths.length ? `<h3>Other API calls</h3><p class="small">Besides model calls, this framework also called ${m.other_paths.map((p) => `<code>${esc(p)}</code>`).join(", ")} (${m.other_api_calls} calls in total).</p>` : ""}`;
+}
+
+// ---------------------------------------------------------------- per query
+function renderPerQuery() {
+  const pq = A()?.per_query;
+  if (!pq || !A().rows.length) { $("perquery").innerHTML = '<tr><td class="muted">No results yet.</td></tr>'; return; }
+  $("perquery").innerHTML = `<tr><th>#</th><th>Query and expected answer</th>${FW().map((fw) => `<th>${esc(LABEL(fw))}</th>`).join("")}</tr>` +
+    pq.map((q) => `<tr><td>${q.query_id}</td><td class="qtext">${esc(q.text)}<div class="small muted">Expected: ${esc(q.expected)} · tools: ${esc(q.expected_tools.join(", ") || "none")}</div>${q.stress ? `<div class="small warn">Tests: ${esc(q.stress)}</div>` : ""}</td>
+      ${FW().map((fw) => { const x = q[fw]; if (!x) return '<td class="qc muted">–</td>';
+        const cls = x.correct === x.runs ? "ok" : x.correct ? "warn" : "bad";
+        const res = `<span class="${cls}">${x.correct}/${x.runs} correct</span>${x.crashed ? ` <span class="bad">· ${x.crashed} crashed</span>` : ""}${x.truncated ? ` <span class="bad">· ${x.truncated} cut off</span>` : ""}`;
+        const err = x.errors.length ? `<div class="bad" title="${esc(x.errors.join("\n"))}">${esc(x.errors[0].slice(0, 70))}</div>` : "";
+        return `<td class="qc"><a href="#raw-card" data-fw="${fw}" data-q="${q.query_id}">${res}</a><br>${ms(x.median_wall_ms)}${x.runs > 1 ? " median" : ""}<br>
+          ${d1(x.llm_calls)} / ${d1(x.tool_calls)} calls · ${num(x.prompt_tokens)} tok${x.answer_words != null && SUITE() === "stress" ? ` · ${num(x.answer_words)} words` : ""}
+          <div class="muted">${esc(x.tools_used.join(", ") || "no tools")}</div>${err}</td>`; }).join("")}</tr>`).join("");
+  $("perquery").querySelectorAll("a[data-fw]").forEach((a) => a.onclick = (e) => { e.preventDefault(); openRun(a.dataset.fw, a.dataset.q); });
+}
+
+// ---------------------------------------------------------------- run detail
+async function showRaw() {
+  if (!DATA) { $("raw").innerHTML = '<p class="muted">Run or load an experiment first.</p>'; return; }
+  const fw = $("raw-fw").value, qid = $("raw-q").value, rep = Number($("raw-rep").value) || 1;
+  const run = A().rows.find((r) => r.framework === fw && String(r.query_id) === qid && (r.repeat || 1) === rep);
+  if (!run) { $("raw").innerHTML = '<p class="muted">This run has not happened yet.</p>'; return; }
+  let d;
+  try { d = await api(`/api/diff/${encodeURIComponent(DATA.id)}/requests?framework=${encodeURIComponent(fw)}&query_id=${encodeURIComponent(qid)}&repeat=${rep}`); }
+  catch (e) { $("raw").innerHTML = `<p class="bad">${esc(e.message)}</p>`; return; }
+  const reqs = d.requests;
+  $("raw").innerHTML = `
+    <p class="small" style="margin-top:10px"><b>${esc(LABEL(fw))} · Q${esc(qid)}${REPEATS() > 1 ? ` · run ${rep}` : ""}</b> · ${run.error ? `<span class="bad">${esc(run.error)}</span>` : run.correct ? '<span class="ok">correct</span>' : '<span class="bad">wrong</span>'}
+      · ${run.llm_calls} LLM calls · ${run.tool_calls} tool calls (${esc(run.tools_used.join(", ") || "none")}) · ${num(run.prompt_tokens)} prompt / ${num(run.output_tokens)} output tokens · ${ms(run.wall_ms)}${run.cold ? " · first run" : ""}</p>
+    <div class="tiles">
+      ${[["Model", run.llm_ms], ["Extra API calls", run.other_api_ms], ["Tools", run.tool_ms], ["Framework: setup", run.setup_ms], ["Framework: between calls", run.between_ms]]
+        .map(([k, v]) => `<div class="tile"><div class="label">${k}</div><div class="value">${ms(v)}</div><div class="sub">${run.wall_ms && v != null ? (100 * v / run.wall_ms).toFixed(1) + "% of the run" : ""}</div></div>`).join("")}
+    </div>
+    ${timeline(d)}
+    <p class="small" style="margin-top:12px">Answer:</p><pre>${esc(run.answer || "(none)")}</pre>
+    <p class="small" style="margin-top:8px">Checks: ${(run.checks || []).map((c) => `<span class="${c.startsWith("PASS") ? "ok" : "bad"}">${esc(c)}</span>`).join(" · ")}</p>
+    ${reqs.map((r, i) => `<details style="margin-top:10px"><summary><b>Request ${i + 1}</b> · <code>${esc(r.method)} ${esc(r.path)}</code> · status ${esc(r.status)}
+        · ${ms(r.latency_ms)} · ${num((r.input_tokens || 0) + (r.cache_read_tokens || 0) + (r.cache_write_tokens || 0))} prompt / ${num(r.output_tokens)} out · stop: ${esc(r.stop_reason || "–")}${r.tool_requests?.length ? ` · asked for ${esc(r.tool_requests.join(", "))}` : ""}</summary>
+        ${r.error ? `<pre class="bad">${esc(r.error)}</pre>` : ""}
+        <div class="small muted" style="margin-top:6px">Headers (API keys removed)</div><pre>${json(r.headers)}</pre>
+        <div class="small muted" style="margin-top:6px">Body, exactly as sent</div><pre>${json(r.body)}</pre></details>`).join("")}`;
+  bindTips($("raw"));
+}
+
+function timeline(d) {
+  if (!d.started || !d.requests.length || d.requests[0].t0 == null) return '<p class="small muted">No timeline: this result file was recorded before timestamps were added. Run again to see one.</p>';
+  const start = d.started, span = Math.max(d.wall_ms / 1000, ...d.requests.map((r) => (r.t1 || r.t0) - start), 0.001);
+  const pos = (t0, t1) => `left:${(100 * (t0 - start) / span).toFixed(2)}%;width:${(100 * Math.max(t1 - t0, 0) / span).toFixed(2)}%`;
+  const items = [
+    ...d.requests.map((r, i) => ({ t0: r.t0, t1: r.t1 || r.t0, cls: r.path.split("?")[0].endsWith("/v1/messages") ? "c-llm" : "c-api",
+      label: `Request ${i + 1}: ${r.path.split("?")[0].replace("/v1/", "")}`, tip: `${r.path} · ${ms(r.latency_ms)} · stop ${r.stop_reason || "–"}` })),
+    ...(d.trace || []).filter((t) => t.type === "tool_call" && t.t0).map((t) => ({ t0: t.t0, t1: t.t0 + t.duration_ms / 1000, cls: "c-tool",
+      label: `Tool: ${t.name}${t.is_error ? " (error)" : ""}`, tip: `${t.name}(${JSON.stringify(t.args)}) → ${t.output.slice(0, 120)}` })),
+  ].sort((a, b) => a.t0 - b.t0);
+  const first = d.requests[0].t0;
+  return `<h3>Timeline</h3><div class="legend"><span><span class="sw c-setup"></span>Framework setup</span><span><span class="sw c-llm"></span>Model call</span>
+      <span><span class="sw c-api"></span>Other API call</span><span><span class="sw c-tool"></span>Tool</span><span class="muted">Gaps are framework time.</span></div>
+    <div class="tl">
+      <div class="tl-row"><div>Setup before first call</div><div class="tl-track"><div class="c-setup" style="${pos(start, first)}" data-tip="${esc(`Setup: ${ms((first - start) * 1000)}`)}"></div></div><div class="num">${ms((first - start) * 1000)}</div></div>
+      ${items.map((it) => `<div class="tl-row"><div>${esc(it.label)}</div><div class="tl-track"><div class="${it.cls}" style="${pos(it.t0, it.t1)}" data-tip="${esc(it.tip)}"></div></div>
+        <div class="num">${ms((it.t1 - it.t0) * 1000)}</div></div>`).join("")}
+      <div class="tl-row"><div><b>Whole run</b></div><div class="tl-track"><div style="left:0;width:100%;background:var(--text-secondary);opacity:.35"></div></div><div class="num">${ms(d.wall_ms)}</div></div>
+    </div>`;
+}
+
+init();
+}
+</script>
+</body>
+</html>

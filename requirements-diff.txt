@@ -1,0 +1,12 @@
+# For request_diff.py. Needs Python 3.12 or 3.13 (CrewAI does not install on 3.14 yet).
+# Versions tested on 2026-12-23.
+anthropic>=2.25.0
+langgraph>=1.3.6
+fastapi>=0.168.4
+uvicorn>=0.58.0
+httpx>=0.28.1
+truststore>=0.10.5    # use Windows/macOS certificates (needed behind company networks that inspect HTTPS)
+crewai==1.15.54
+google-adk==2.17.1
+agent-framework-core==1.29.0
+agent-framework-anthropic==1.0.0b261215

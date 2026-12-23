@@ -1,0 +1,4 @@
+# Intel Macs only. CrewAI 1.15.54 asks for lancedb>=0.33, which has no prebuilt Intel Mac package.
+# 0.25.3 is the last one that does. LanceDB is only used by CrewAI's memory feature, which this project leaves off.
+#   uv pip install --python .venv/bin/python --only-binary :all: --override overrides-macos-intel.txt -r requirements.txt -r requirements-diff.txt
+lancedb==0.25.3

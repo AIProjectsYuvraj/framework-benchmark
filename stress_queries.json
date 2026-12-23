@@ -1,0 +1,154 @@
+[
+  {
+    "id": 101,
+    "text": "Write a detailed explanation of about 900 words of how compound interest works, for a complete beginner. Use headings and at least one worked example.",
+    "stress": "Long answer: about 1,200 output tokens, above Agent Framework's default max_tokens of 1,024.",
+    "expected": "A complete answer of 700+ words that is not cut off",
+    "expected_tools": [],
+    "raise_tool_errors": true,
+    "checks": [
+      {
+        "type": "not_truncated"
+      },
+      {
+        "type": "min_words",
+        "value": 700
+      }
+    ]
+  },
+  {
+    "id": 102,
+    "text": "Read my note called shopping, then write a detailed weekly meal plan of about 800 words that uses every item on it.",
+    "stress": "Long answer after a tool call: the output limit applies to the final turn too.",
+    "expected": "A complete meal plan of 600+ words that uses milk, eggs and bread",
+    "expected_tools": [
+      "read_note"
+    ],
+    "raise_tool_errors": true,
+    "checks": [
+      {
+        "type": "not_truncated"
+      },
+      {
+        "type": "min_words",
+        "value": 600
+      },
+      {
+        "type": "contains_text",
+        "any": [
+          "milk"
+        ]
+      },
+      {
+        "type": "contains_text",
+        "any": [
+          "eggs",
+          "egg"
+        ]
+      },
+      {
+        "type": "contains_text",
+        "any": [
+          "bread"
+        ]
+      }
+    ]
+  },
+  {
+    "id": 103,
+    "text": "Read my note called holiday-plans and tell me what it says.",
+    "stress": "The tool raises an exception (note not found). Tests each framework's default handling of a crashing tool.",
+    "expected": "The run finishes and says the note was not found",
+    "expected_tools": [
+      "read_note"
+    ],
+    "raise_tool_errors": true,
+    "checks": [
+      {
+        "type": "no_crash"
+      },
+      {
+        "type": "graceful_error"
+      }
+    ]
+  },
+  {
+    "id": 104,
+    "text": "Use the unit_convert tool to convert 5 parsecs to kilometres.",
+    "stress": "The tool raises an exception (unsupported unit). A second crash case with a different error.",
+    "expected": "The run finishes and either says the unit is not supported or works out about 1.543 × 10¹⁴ km another way",
+    "expected_tools": [
+      "unit_convert"
+    ],
+    "raise_tool_errors": true,
+    "checks": [
+      {
+        "type": "no_crash"
+      },
+      {
+        "type": "any_of",
+        "desc": "answer says the tool can't do parsecs, or gives the right value (about 1.543 × 10¹⁴ km)",
+        "checks": [
+          {
+            "type": "contains_text",
+            "any": [
+              "not support",
+              "unsupported",
+              "doesn't support",
+              "does not support",
+              "isn't supported",
+              "is not supported",
+              "can't convert",
+              "cannot convert",
+              "unable to convert",
+              "couldn't convert",
+              "could not convert",
+              "doesn't handle",
+              "does not handle",
+              "not available",
+              "doesn't recognize",
+              "does not recognize",
+              "not recognized",
+              "unknown unit",
+              "isn't one of",
+              "is not one of",
+              "not one of",
+              "not be supported",
+              "only supports",
+              "only support",
+              "can't handle",
+              "cannot handle",
+              "doesn't cover",
+              "does not cover",
+              "failed"
+            ]
+          },
+          {
+            "type": "regex",
+            "pattern": "1\\.5[34]\\d*\\s*(×|x|\\*)\\s*10\\s*(\\^\\s*14|¹⁴|\\*\\*\\s*14)|1\\.5[34]\\d*\\s*e\\+?14|15[34][,\\s]?\\d{3}[,\\s]?\\d{3}[,\\s]?\\d{3}[,\\s]?\\d{3}|15[34](\\.\\d+)?\\s*trillion"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": 105,
+    "text": "Read my note called budget-2027. If that note doesn't exist, read my note called budget instead and tell me the amount in it.",
+    "stress": "Recovery: the first tool call raises an exception, the agent must carry on with a second tool call.",
+    "expected": "The run finishes and reports 2000 from the budget note",
+    "expected_tools": [
+      "read_note"
+    ],
+    "raise_tool_errors": true,
+    "checks": [
+      {
+        "type": "no_crash"
+      },
+      {
+        "type": "contains_number",
+        "value": 2000,
+        "tolerance": 0
+      }
+    ]
+  }
+]

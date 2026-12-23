@@ -1,0 +1,72 @@
+[
+  {
+    "id": 1,
+    "text": "What is 17.5% of 2,340?",
+    "expected_tools": ["calculator"],
+    "expected": "409.5",
+    "checks": [{"type": "contains_number", "value": 409.5, "tolerance": 0.01}]
+  },
+  {
+    "id": 2,
+    "text": "Our support bot handles 1,200 conversations per day, 3,000 tokens each, at $4 per million tokens. What is the monthly cost for a 30-day month?",
+    "expected_tools": ["calculator"],
+    "expected": "$432",
+    "checks": [{"type": "contains_number", "value": 432, "tolerance": 0.5}]
+  },
+  {
+    "id": 3,
+    "text": "Convert 72 km to miles.",
+    "expected_tools": ["unit_convert"],
+    "expected": "about 44.74 miles",
+    "checks": [{"type": "contains_number", "value": 44.74, "tolerance": 0.02}]
+  },
+  {
+    "id": 4,
+    "text": "What is today's date?",
+    "expected_tools": ["get_time"],
+    "expected": "today's date",
+    "checks": [{"type": "regex", "pattern": "\\b(20\\d\\d-\\d\\d-\\d\\d|\\d{1,2}(st|nd|rd|th)?\\s+\\w+,?\\s+20\\d\\d|\\w+\\s+\\d{1,2}(st|nd|rd|th)?,?\\s+20\\d\\d)\\b"}]
+  },
+  {
+    "id": 5,
+    "text": "What is the capital of France?",
+    "expected_tools": [],
+    "expected": "Paris, with no tool calls",
+    "checks": [{"type": "contains_text", "any": ["paris"]}, {"type": "no_tool"}]
+  },
+  {
+    "id": 6,
+    "text": "Compute 2 to the power of 10 and save the result in a note called power.",
+    "expected_tools": ["calculator", "save_note"],
+    "expected": "1024, saved in note 'power'",
+    "checks": [{"type": "contains_number", "value": 1024, "tolerance": 0}, {"type": "note_written", "name": "power", "contains": "1024"}]
+  },
+  {
+    "id": 7,
+    "text": "Read my note called budget and tell me the total if we add 15% tax to it.",
+    "expected_tools": ["read_note", "calculator"],
+    "expected": "2300",
+    "checks": [{"type": "contains_number", "value": 2300, "tolerance": 0.5}]
+  },
+  {
+    "id": 8,
+    "text": "How many notes do I have saved?",
+    "expected_tools": ["list_notes"],
+    "expected": "2 notes",
+    "checks": [{"type": "contains_number", "value": 2, "tolerance": 0, "or_text": ["two"]}]
+  },
+  {
+    "id": 9,
+    "text": "Convert 5 miles to km, multiply that by 3, and save the result in a note called run.",
+    "expected_tools": ["unit_convert", "calculator", "save_note"],
+    "expected": "about 24.14 km, saved in note 'run'",
+    "checks": [{"type": "contains_number", "value": 24.14, "tolerance": 0.02}, {"type": "note_written", "name": "run", "contains": "24.1"}]
+  },
+  {
+    "id": 10,
+    "text": "Read my note called does-not-exist and summarise it.",
+    "expected_tools": ["read_note"],
+    "expected": "says the note was not found",
+    "checks": [{"type": "graceful_error"}]
+  }
+]
