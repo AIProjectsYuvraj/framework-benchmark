@@ -235,16 +235,17 @@ class ServerTests(unittest.TestCase):
 
 
 class EndToEndTests(unittest.TestCase):
-    def test_shop_runs_in_all_five_frameworks(self):
+    def test_shop_runs_in_all_six_frameworks(self):
         pack = tool_pack.load_pack(SHOP)
         with contextlib.redirect_stdout(io.StringIO()):
             runs = check_pack.dry_run(pack, pack.questions)
-        self.assertEqual(len(runs), 5 * 4)
+        self.assertEqual(len(runs), 6 * 4)
         failed = {(r["framework"], r["query_id"] - pack.questions[0]["id"], request_diff.failure(r)["kind"])
                   for r in runs if not r["correct"]}
-        self.assertEqual(failed, {("adk", 3, "tool")})  # ADK ends the run when a tool raises: a finding, not a pack problem
+        # These two end the run when a tool raises: a finding, not a pack problem
+        self.assertEqual(failed, {("langchain", 3, "tool"), ("adk", 3, "tool")})
         refunds = [t for r in runs for t in r["trace"] if t.get("name") == "refund_order"]
-        self.assertEqual([t["is_error"] for t in refunds], [False] * 5)
+        self.assertEqual([t["is_error"] for t in refunds], [False] * 6)
 
 
 if __name__ == "__main__":

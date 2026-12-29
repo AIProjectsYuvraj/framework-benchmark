@@ -265,12 +265,12 @@ def run_agent(
         results = []
         for block in response.content:
             if block.type == "tool_use":
-                started = time.perf_counter()
+                t0, started = time.time(), time.perf_counter()
                 output, is_error = (run or run_tool)(block.name, block.input, notes_dir)
                 trace.append({
                     "type": "tool_call", "turn": turn, "name": block.name, "args": block.input,
                     "duration_ms": round((time.perf_counter() - started) * 1000, 3),
-                    "is_error": is_error, "output": output[:500],
+                    "is_error": is_error, "output": output[:500], "t0": t0,
                 })
                 print(f"  [tool] {block.name}({block.input}) -> {output}")
                 results.append(

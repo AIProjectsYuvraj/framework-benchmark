@@ -1,9 +1,9 @@
 # Test your own tools
 
-Put your tools and questions in a folder, called a pack. All five frameworks then run them, and you see the same
+Put your tools and questions in a folder, called a pack. All six frameworks then run them, and you see the same
 time, token and cost breakdown as for the built-in questions.
 
-**Use test data.** Every question runs at least once per framework, so a tool that sends an email would send five.
+**Use test data.** Every question runs at least once per framework, so a tool that sends an email would send six.
 The check command and the server's start-up also call your tools. Loading a pack runs its `tools.py` on your
 computer, so only load packs you trust.
 
@@ -82,7 +82,7 @@ python check_pack.py packs/mine
 ```
 
 This makes no API calls. It reports mistakes with their line number, runs your example calls, shows what the model
-will see, and does a dry run in all five frameworks. It also refuses checks that an empty answer would pass.
+will see, and does a dry run in all six frameworks. It also refuses checks that an empty answer would pass.
 
 ## 5. Run it
 

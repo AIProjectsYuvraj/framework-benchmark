@@ -279,12 +279,12 @@ def tools_node(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
     results = []
     for block in last["content"]:
         if block.type == "tool_use":
-            started = time.perf_counter()
+            t0, started = time.time(), time.perf_counter()
             output, is_error = run["run_tool"](block.name, block.input, run["notes_dir"])
             run["trace"].append({
                 "type": "tool_call", "turn": state["turns"], "name": block.name, "args": block.input,
                 "duration_ms": round((time.perf_counter() - started) * 1000, 3),
-                "is_error": is_error, "output": output[:500],
+                "is_error": is_error, "output": output[:500], "t0": t0,
             })
             print(f"  [tool] {block.name}({block.input}) -> {output}")
             results.append(

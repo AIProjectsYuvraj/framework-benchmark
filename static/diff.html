@@ -74,6 +74,20 @@
   .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); margin: 4px 0 10px; }
   .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: middle; }
   .c-llm { background: var(--s1); } .c-api { background: var(--s2); } .c-tool { background: var(--s3); } .c-setup { background: var(--s4); } .c-fw { background: var(--s5); }
+  /* live view */
+  .lane { display: grid; grid-template-columns: 190px 1fr 90px; gap: 4px 10px; padding: 10px 0; border-top: 1px solid var(--border); align-items: center; font-size: 13px; }
+  .lane .steps, .lane .lane-state { font-size: 12px; }
+  .lane button { border: 0; background: none; padding: 0; text-align: left; font-weight: 650; }
+  .lane button:hover:not(:disabled) { text-decoration: underline; } .lane button:disabled { opacity: 1; cursor: default; }
+  .lane-track { position: relative; height: 20px; background: var(--surface-2); border-radius: 4px; overflow: hidden; }
+  .lane-track > div { position: absolute; top: 0; bottom: 0; min-width: 2px; border-right: 2px solid var(--surface-1); }
+  .steps { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; color: var(--text-secondary); }
+  .step { background: var(--surface-2); border-radius: 999px; padding: 2px 9px; white-space: nowrap; color: var(--text-primary); }
+  .running { animation: pulse 1s ease-in-out infinite alternate; } @keyframes pulse { to { opacity: .45; } }
+  @media (prefers-reduced-motion: reduce) { .running { animation: none; } }
+  @media (max-width: 700px) { .lane { grid-template-columns: 1fr 70px; } .lane .lane-track, .lane .steps { grid-column: 1 / -1; } }
+  input[type="text"], input[type="password"], input[type="number"] { font: inherit; color: inherit; background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+  #stages td.num .p95 { color: var(--text-secondary); font-size: 12px; }
   /* timeline */
   .tl { display: grid; gap: 3px; margin-top: 8px; }
   .tl-row { display: grid; grid-template-columns: 210px 1fr 80px; gap: 8px; align-items: center; font-size: 12px; }
@@ -98,7 +112,7 @@
 <main>
   <header>
     <h1>Request diff: what each agent framework sends to Claude</h1>
-    <p class="muted small" style="margin-top:4px">Five agents, one job. Same model, same system prompt, same tools, same queries. A recording proxy
+    <p class="muted small" style="margin-top:4px">Six agents, one job. Same model, same system prompt, same tools, same queries. A recording proxy
       keeps an exact copy of every request each framework sends to the Anthropic API, so anything beyond what the plain loop sends was added by the framework.</p>
   </header>
 
@@ -110,8 +124,8 @@
       <div>
         <h3 style="margin-top:0">Built</h3>
         <ul class="small">
-          <li><b>Five agents with one spec:</b> a hand-written loop, LangGraph, CrewAI, Google ADK and Microsoft Agent Framework. Each gets the same model, system prompt, turn limit and tools, written the way each framework's own docs show. Everything else is left at the framework's defaults, because the defaults are what people ship.</li>
-          <li><b>A recording proxy</b> between every agent and the Anthropic API. It forwards each call unchanged and keeps the exact request: system prompt, messages, tool definitions, settings and headers. API keys are forwarded but never stored.</li>
+          <li><b>Six agents with one spec:</b> a hand-written loop, LangGraph with our own model calls, LangGraph with LangChain's, CrewAI, Google ADK and Microsoft Agent Framework. Each gets the same model, system prompt, turn limit and tools, written the way each framework's own docs show. Everything else is left at the framework's defaults, because the defaults are what people ship.</li>
+          <li><b>A recording proxy</b> between every agent and the Anthropic API. It forwards each call unchanged and keeps the exact request: system prompt, messages, tool definitions, settings and headers. API keys are forwarded but never saved.</li>
           <li><b>The same tool code for everyone:</b> every framework's tools run the same Python functions, so tool results are identical.</li>
           <li><b>Automatic answer checks</b> on every query: numbers, dates, text, and what the tools were asked to do.</li>
         </ul>
@@ -132,6 +146,12 @@
 
   <section class="card">
     <h2>Setup</h2>
+    <div class="row" id="key-row" style="margin-bottom:12px">
+      <label>Anthropic API key <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…" style="width:18em"></label>
+      <button id="key-save">Use this key</button>
+      <button id="key-remove" class="hidden">Remove</button>
+      <span class="small" id="key-status" role="status"></span>
+    </div>
     <div class="row">
       <label>Model <select id="model"></select></label>
       <label>Queries <select id="suite">
@@ -147,6 +167,26 @@
     <div id="status" class="banner">Loading…</div>
     <h3>Frameworks</h3>
     <div class="grid" id="frameworks"></div>
+  </section>
+
+  <section class="card">
+    <h2>Connected tools <span class="muted small" id="tools-count"></span></h2>
+    <p class="muted small" id="tools-note"></p>
+    <div class="scroll"><table id="tools"></table></div>
+  </section>
+
+  <section class="card" id="flow-card">
+    <h2>Live view: one question, step by step</h2>
+    <div class="row">
+      <label>Question <select id="flow-q" style="max-width:26em"></select></label>
+      <label>Run <select id="flow-rep"><option value="1">1</option></select></label>
+      <label id="flow-follow-label"><input id="flow-follow" type="checkbox" checked> Follow the run</label>
+    </div>
+    <p id="flow-text" style="margin:10px 0 4px"></p>
+    <div class="legend"><span><span class="sw c-setup"></span>Setup</span><span><span class="sw c-llm"></span>Model</span>
+      <span><span class="sw c-api"></span>Extra API call</span><span><span class="sw c-tool"></span>Tool</span><span><span class="sw c-fw"></span>Framework code</span></div>
+    <div id="flow"></div>
+    <p class="muted small" style="margin-top:8px">Every bar uses the same time scale. Framework steps under 10 ms are left out of the list below each bar. Click a name for its requests.</p>
   </section>
 
   <section class="card">
@@ -176,6 +216,13 @@
   </section>
 
   <section class="card">
+    <h2>What it would cost per month</h2>
+    <label>Runs per month <input id="monthly-runs" type="text" inputmode="numeric" value="100,000" style="width:10em"></label>
+    <div class="scroll" style="margin-top:10px"><table id="monthly"></table></div>
+    <p class="muted small" id="monthly-note" style="margin-top:8px"></p>
+  </section>
+
+  <section class="card">
     <h2>Where the time goes</h2>
     <p class="muted small">Average per run.</p>
     <div class="legend">
@@ -183,6 +230,9 @@
       <span><span class="sw c-tool"></span>Framework code and tools</span>
     </div>
     <div class="bars" id="stack"></div>
+    <h3>Latency by stage</h3>
+    <div class="scroll"><table id="stages"></table></div>
+    <p class="muted small" id="stages-note" style="margin-top:8px"></p>
   </section>
 
   <section class="card">
@@ -229,6 +279,7 @@
 <div id="tooltip"></div>
 </div>
 
+<script src="/static/helpers.js"></script>
 <script>
 {
 const $ = (id) => document.getElementById(id);
@@ -240,9 +291,9 @@ const signed = (v) => v == null ? "–" : `${v > 0 ? "+" : v < 0 ? "−" : "±"}
 const pct = (a, b) => b ? `${a >= b ? "+" : "−"}${Math.abs(100 * (a - b) / b).toFixed(0)}%` : "";
 const json = (v) => esc(JSON.stringify(v, null, 2));
 
-let CONFIG = null, DATA = null, timer = null, tab = null;
-const FW = () => Object.keys(CONFIG.frameworks);
-const LABEL = (fw) => CONFIG.frameworks[fw]?.label || fw;
+let CONFIG = null, DATA = null, timer = null, tab = null, flowTimer = null, flowAsked = 0;
+const FW = () => Object.keys(DATA?.frameworks || CONFIG.frameworks);  // older results have fewer frameworks
+const LABEL = (fw) => (DATA?.frameworks || CONFIG.frameworks)[fw]?.label || CONFIG.frameworks[fw]?.label || fw;
 const A = () => DATA?.analysis;
 const SUITE = () => DATA?.suite || $("suite").value;
 const QS = () => DATA?.queries || CONFIG.suites[SUITE()] || [];
@@ -274,7 +325,13 @@ async function init() {
   $("repeats").oninput = setupLabels;
   $("load").onclick = () => $("history").value && load($("history").value);
   $("raw-load").onclick = showRaw;
-  for (const fw of FW()) $("raw-fw").add(new Option(LABEL(fw), fw));
+  $("key-save").onclick = saveKey;
+  $("key").onkeydown = (e) => { if (e.key === "Enter") saveKey(); };
+  $("key-remove").onclick = async () => showKey((await api("/api/key", { method: "DELETE" })).key);
+  $("monthly-runs").oninput = renderMonthly;
+  $("flow-q").onchange = $("flow-rep").onchange = () => { $("flow-follow").checked = false; loadFlow(); };
+  $("flow-follow").onchange = loadFlow;
+  showKey(CONFIG.key);
   renderFrameworks(CONFIG.frameworks);
   setupLabels();
   await refreshHistory();
@@ -283,18 +340,44 @@ async function init() {
   render();
 }
 
+// ---------------------------------------------------------------- API key
+const KEY_TEXT = {
+  page: '<span class="ok">✓ Key set.</span> It stays in memory and is forgotten when the server stops.',
+  environment: '<span class="ok">✓ Key found</span> in the terminal (ANTHROPIC_API_KEY). A key entered here is used instead.',
+  login: '<span class="ok">✓ Signed in</span> without a key. CrewAI needs a key, so enter one to include it.',
+  missing: "No key yet. Dry runs work without one." };
+
+function showKey(status, extra = "") {
+  CONFIG.key = status;
+  $("key-status").innerHTML = KEY_TEXT[status] + extra;
+  $("key-remove").classList.toggle("hidden", status !== "page");
+}
+
+async function saveKey() {
+  $("key-save").disabled = true; $("key-status").textContent = "Checking the key with Anthropic (free)…";
+  try {
+    const r = await api("/api/key", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: $("key").value }) });
+    showKey(r.key, r.checked ? "" : ' <span class="warn">Anthropic could not be reached to check it.</span>');
+    $("key").value = "";
+  } catch (e) { showKey(CONFIG.key); $("key-status").innerHTML = `<span class="bad">Not used: ${esc(e.message)}.</span>`; }
+  $("key-save").disabled = false;
+}
+
 function setupLabels() {
+  const fws = Object.keys(CONFIG.frameworks).length;
   const n = CONFIG.suites[$("suite").value].length, r = Math.min(5, Math.max(1, Number($("repeats").value) || 1));
-  $("start").textContent = `Run ${n} queries × ${FW().length} frameworks${r > 1 ? ` × ${r} runs` : ""} (${n * FW().length * r} runs)`;
+  $("start").textContent = `Run ${n} queries × ${fws} frameworks${r > 1 ? ` × ${r} runs` : ""} (${n * fws * r} runs)`;
   $("suite-note").textContent = $("suite").value === "custom"
     ? "Your own tools and questions. If a tool raises an exception, the framework gets it as it is, unless the question sets raise_tool_errors to false. Plain loop and LangGraph catch tool errors themselves."
     : $("suite").value === "stress"
-    ? "Stress test: two long answers (does a framework's default max_tokens cut them off?) and three tools that raise exceptions instead of returning an error message (what does each framework do with a crash?). Plain loop and LangGraph catch tool errors themselves, as they were written to; the three frameworks get the raw exception. 3 runs per query is a good choice."
+    ? "Stress test: two long answers (does a framework's default max_tokens cut them off?) and three tools that raise exceptions instead of returning an error message (what does each framework do with a crash?). Plain loop and LangGraph catch tool errors themselves, as they were written to; the other frameworks get the raw exception. 3 runs per query is a good choice."
     : "Standard: the 30 multi-step queries from the benchmark. Tool errors are returned as text, the same way for every framework.";
 }
 
 function syncRunPickers() {
-  const qs = QS(), cur = $("raw-q").value, reps = REPEATS();
+  const qs = QS(), cur = $("raw-q").value, reps = REPEATS(), rawFw = $("raw-fw").value;
+  $("raw-fw").innerHTML = FW().map((fw) => `<option value="${fw}">${esc(LABEL(fw))}</option>`).join("");
+  if (FW().includes(rawFw)) $("raw-fw").value = rawFw;
   $("raw-q").innerHTML = qs.map((q) => `<option value="${q.id}">Q${q.id}: ${esc(q.text)}</option>`).join("");
   if (qs.some((q) => String(q.id) === cur)) $("raw-q").value = cur;
   const rc = $("raw-rep").value;
@@ -303,7 +386,7 @@ function syncRunPickers() {
 }
 
 function renderFrameworks(info) {
-  $("frameworks").innerHTML = FW().map((fw) => {
+  $("frameworks").innerHTML = Object.keys(info).map((fw) => {
     const f = info[fw];
     const ver = f.installed ? `<span class="ok">v${esc(f.version || "?")}</span>` : `<span class="bad">not installed (pip install ${esc(f.package)})</span>`;
     return `<div class="fw"><div class="name">${esc(f.label)}</div><div class="ver">${ver}</div><div class="small muted">${esc(f.how)}</div></div>`;
@@ -327,10 +410,13 @@ async function start() {
 
 function poll(id) {
   clearTimeout(timer);
+  $("flow-follow").checked = true;
+  let first = true;
   $("start").disabled = true;
   const tick = async () => {
     try { DATA = await api(`/api/diff/${encodeURIComponent(id)}`); } catch (e) { setStatus(`<span class="bad">${esc(e.message)}</span>`); return; }
     render();
+    if (first) { first = false; loadFlow(); }
     if (DATA.status === "running") {
       setStatus(`Running <b>${esc(DATA.id)}</b>: ${DATA.done} / ${DATA.total} runs done${DATA.current ? ` · now: ${esc(DATA.current)}` : ""}…`);
       timer = setTimeout(tick, 2000);
@@ -342,8 +428,8 @@ function poll(id) {
 async function load(id) {
   clearTimeout(timer);
   DATA = await api(`/api/diff/${encodeURIComponent(id)}`);
-  $("start").disabled = false;
-  render(); describe();
+  $("start").disabled = false; $("flow-follow").checked = true;
+  render(); describe(); loadFlow();
 }
 
 function describe() {
@@ -356,9 +442,83 @@ function describe() {
 function render() {
   if (DATA?.frameworks) renderFrameworks(DATA.frameworks);
   syncRunPickers();
-  renderSummary(); renderFacts(); renderProgress(); renderTokens(); renderLatency(); renderAdds(); renderPerQuery();
+  renderSummary(); renderFacts(); renderTools(); renderProgress(); renderTokens(); renderMonthly(); renderLatency(); renderStages(); renderAdds(); renderPerQuery();
+  if (!DATA) { clearTimeout(flowTimer); flowAsked++; drawFlow(null); }
 }
 
+// ---------------------------------------------------------------- connected tools
+function renderTools() {
+  const tools = DATA?.tools || CONFIG.tool_sets[SUITE()] || [], usage = A()?.tool_usage || {}, ran = FW().filter((fw) => A()?.adds?.[fw]);
+  $("tools-count").textContent = `(${tools.length})`;
+  $("tools-note").textContent = ran.length ? "“Sent by” is checked against the recorded requests, so it shows the tools each framework really offered the model."
+    : "Every framework gets these tools. After a run you also see which ones it sent, how often each tool ran and how long it took.";
+  const sentBy = (u) => { const missing = ran.filter((fw) => !u?.sent_by.includes(fw));
+    return !ran.length ? "–" : missing.length ? `<span class="bad">not by ${esc(missing.map(LABEL).join(", "))}</span>` : `<span class="ok">✓ all ${ran.length} frameworks</span>`; };
+  $("tools").innerHTML = '<tr><th>Tool</th><th>What it does</th><th>Inputs</th><th>Sent by</th><th class="num">Calls</th><th class="num">Errors</th><th class="num">Time p50</th></tr>'
+    + tools.map((t) => { const u = usage[t.name];
+      return `<tr><td><code>${esc(t.name)}</code></td><td>${esc(t.description)}</td><td class="small">${t.inputs.map((i) =>
+        `<div title="${esc(i.description)}"><code>${esc(i.name)}</code> ${esc(i.type)}${i.required ? "" : ' <span class="muted">(optional)</span>'}</div>`).join("") || '<span class="muted">none</span>'}</td>
+        <td class="small">${sentBy(u)}</td><td class="num">${u ? num(u.calls) : "–"}</td><td class="num">${u ? num(u.errors) : "–"}</td><td class="num">${toolMs(u?.p50_ms)}</td></tr>`; }).join("");
+}
+const toolMs = (v) => v != null && v < 0.1 ? "<0.1 ms" : ms(v);
+
+// ---------------------------------------------------------------- live view
+const STAGE_CLASS = { setup: "c-setup", model: "c-llm", other_api: "c-api", tool: "c-tool", framework: "c-fw" };
+const LANE_STATE = { waiting: '<span class="muted">waiting</span>', "not run": '<span class="muted">not run</span>', running: "<b>running…</b>",
+  correct: '<span class="ok">✓ correct</span>', wrong: '<span class="bad">✗ wrong</span>', crashed: '<span class="warn">! crashed</span>' };
+
+// Only the newest request may draw, so a slow old reply can't overwrite a newer one.
+async function loadFlow() {
+  clearTimeout(flowTimer);
+  const asked = ++flowAsked, id = DATA?.id;
+  if (!id) return drawFlow(null);
+  const chosen = $("flow-follow").checked ? "" : `?query_id=${encodeURIComponent($("flow-q").value)}&repeat=${encodeURIComponent($("flow-rep").value)}`;
+  let f = null;
+  try { f = await api(`/api/diff/${encodeURIComponent(id)}/flow${chosen}`); }
+  catch (e) { if (asked === flowAsked) $("flow").innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
+  if (asked !== flowAsked) return;
+  if (f) drawFlow(f);
+  if (DATA?.id === id && (DATA.status === "running" || f?.lanes.some((l) => l.status === "running" || l.status === "waiting"))) flowTimer = setTimeout(loadFlow, 500);
+}
+
+function drawFlow(f) {
+  const qs = QS(), options = qs.map((q) => `<option value="${q.id}">Q${q.id}: ${esc(q.text)}</option>`).join("");
+  if ($("flow-q").dataset.ids !== qs.map((q) => q.id).join()) { $("flow-q").innerHTML = options; $("flow-q").dataset.ids = qs.map((q) => q.id).join(); }
+  if ($("flow-rep").options.length !== REPEATS()) $("flow-rep").innerHTML = Array.from({ length: REPEATS() }, (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join("");
+  $("flow-follow-label").classList.toggle("hidden", DATA?.status !== "running");
+  if (!f) { $("flow-text").textContent = ""; $("flow").innerHTML = '<p class="muted">Start a run to watch it here, or load a past one.</p>'; return; }
+  $("flow-q").value = f.query_id; $("flow-rep").value = f.repeat;
+  $("flow-text").innerHTML = `${f.live ? '<span class="pill">now running</span> ' : ""}<b>Q${f.query_id}</b> ${esc(f.text)}`;
+  const max = Math.max(1, ...f.lanes.map((l) => l.ms || 0));
+  $("flow").innerHTML = f.lanes.map((l) => {
+    const bar = l.stages.map((s) => `<div class="${STAGE_CLASS[s.kind]}${s.running ? " running" : ""}" style="left:${(100 * s.start_ms / max).toFixed(2)}%;width:${(100 * s.ms / max).toFixed(2)}%"
+      data-tip="${esc(esc(`${s.label}: ${ms(s.ms)}, ${(100 * s.ms / (l.ms || 1)).toFixed(1)}% of the run`))}"></div>`).join("");
+    const steps = groupSteps(l.stages).map((s) => `<span class="step${s.running ? " running" : ""}"><span class="sw ${STAGE_CLASS[s.kind]}"></span>${esc(s.label)}${s.count > 1 ? ` ×${s.count}` : ""} ${s.kind === "tool" ? toolMs(s.ms) : ms(s.ms)}</span>`);
+    const finished = !["waiting", "not run", "running"].includes(l.status);
+    if (finished) steps.push(`<span class="step">${l.status === "crashed" ? "Stopped" : "Answer"}</span>`);
+    return `<div class="lane"><button data-fw="${esc(l.framework)}" ${finished ? "" : "disabled"}>${esc(LABEL(l.framework))}</button><div class="lane-track">${bar}</div><div class="num">${ms(l.ms)}</div>
+      <div class="lane-state">${LANE_STATE[l.status]}</div><div class="steps">${finished && !l.stages.length ? "No step times in this older result file." : steps.join("<span>→</span>")}</div><div></div></div>`;
+  }).join("");
+  $("flow").querySelectorAll("button").forEach((b) => b.onclick = () => openRun(b.dataset.fw, f.query_id, f.repeat));
+  bindTips($("flow"));
+}
+
+// ---------------------------------------------------------------- monthly estimate
+function renderMonthly() {
+  const m = A()?.metrics, runs = parseRuns($("monthly-runs").value);
+  if (!m || !A().rows.length) { $("monthly").innerHTML = '<tr><td class="muted">No results yet.</td></tr>'; $("monthly-note").textContent = ""; return; }
+  if (!runs) { $("monthly").innerHTML = '<tr><td class="bad">Enter a whole number, for example 100,000.</td></tr>'; $("monthly-note").textContent = ""; return; }
+  const est = monthly(m, runs), dollars = (v) => v == null ? "–" : `$${Math.abs(v).toLocaleString(undefined, Math.abs(v) >= 100 ? { maximumFractionDigits: 0 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const hours = (v) => v == null ? "–" : `${num(Math.abs(v), Math.abs(v) < 10 ? 1 : 0)} h`;
+  const gap = (v, show, less, more) => v == null ? "–" : show(v) === show(0) ? "same" : `${show(v)} ${v < 0 ? less : more}`;
+  $("monthly").innerHTML = '<tr><th>Framework</th><th class="num">Cost per month</th><th class="num">Compared with the plain loop</th><th class="num">Total time spent on runs</th><th class="num">Compared with the plain loop</th></tr>'
+    + FW().filter((fw) => m[fw]?.runs).map((fw) => { const e = est[fw], base = fw === "plain";
+      return `<tr><td>${esc(LABEL(fw))}</td><td class="num"><b>${dollars(e.cost)}</b></td><td class="num">${base ? "" : gap(e.costDiff, dollars, "less", "more")}</td>
+        <td class="num">${hours(e.hours)}</td><td class="num">${base ? "" : gap(e.hoursDiff, hours, "less", "more")}</td></tr>`; }).join("");
+  $("monthly-note").innerHTML = (DATA.fake ? '<span class="warn">Dry run: these amounts are not real.</span> ' : "")
+    + `An estimate: the average cost and time of this run's questions on ${esc(DATA.model_label)}, multiplied by ${num(runs)}. Your own questions will differ. It covers Claude API costs only, at list prices.`
+    + (FW().some((fw) => m[fw]?.errors) ? ' <span class="warn">Some runs crashed; the averages cover only the runs that finished.</span>' : "");
+}
 // ---------------------------------------------------------------- summary
 const usd2 = (v) => v == null ? "–" : `$${(+v).toFixed(2)}`;
 const per1k = (x) => usd2(x.cost_per_1k?.total);
@@ -582,6 +742,19 @@ function renderTokens() {
     ["p50", (x) => ms(x.median_wall_ms)], ["Cost / run", (x) => usd(x.avg_cost_usd)], ["Total cost", (x) => usd(x.total_cost_usd)]];
   $("overview").innerHTML = `<tr><th>Framework</th>${cols.map(([h]) => `<th class="num">${h}</th>`).join("")}</tr>` +
     FW().map((fw) => `<tr><td>${esc(LABEL(fw))}</td>${cols.map(([, f]) => `<td class="num">${f(m[fw])}</td>`).join("")}</tr>`).join("");
+}
+
+// ---------------------------------------------------------------- latency by stage
+function renderStages() {
+  const m = A()?.metrics, fws = m ? FW().filter((fw) => m[fw]?.stages) : [];
+  if (!fws.length) { $("stages").innerHTML = '<tr><td class="muted">No results yet.</td></tr>'; $("stages-note").textContent = ""; return; }
+  const rows = [["setup", "Setup", "c-setup"], ["model", "Model", "c-llm"], ["other_api", "Extra API calls", "c-api"], ["tool", "Tools", "c-tool"], ["framework", "Framework code", "c-fw"], ["total", "<b>Whole run</b>", ""]];
+  $("stages").innerHTML = `<tr><th>Stage</th>${fws.map((fw) => `<th class="num">${esc(LABEL(fw))}</th>`).join("")}</tr>` + rows.map(([k, name, cls]) =>
+    `<tr><td>${cls ? `<span class="sw ${cls}"></span>` : ""}${name}</td>${fws.map((fw) => { const s = m[fw].stages[k];
+      if (s.share === 0 && !s.p50) return '<td class="num muted">none</td>';
+      return `<td class="num"><b>${ms(s.p50)}</b>${k !== "total" && s.share != null ? ` <span class="muted small">${s.share}%</span>` : ""}<br><span class="p95">p95 ${ms(s.p95)}</span></td>`; }).join("")}</tr>`).join("");
+  $("stages-note").textContent = "Bold: p50, the typical run. p95: slow runs. %: share of all the time. The p50s of the stages don't add up exactly to the p50 of the whole run. Leaves out each framework's first run and runs that crashed."
+    + (fws.some((fw) => m[fw].stages.total.p95 == null) ? " p95 needs at least 20 such runs." : "");
 }
 
 // ---------------------------------------------------------------- latency

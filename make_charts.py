@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).parent
-LABELS = {"plain": "Plain loop", "langgraph": "LangGraph", "crewai": "CrewAI", "adk": "Google ADK",
+LABELS = {"plain": "Plain loop", "langgraph": "LangGraph", "langchain": "LangGraph + LangChain", "crewai": "CrewAI", "adk": "Google ADK",
           "agent_framework": "Microsoft Agent Framework"}
 W, LEFT, RIGHT, TOP, ROW, BAR = 760, 190, 70, 92, 38, 20
 

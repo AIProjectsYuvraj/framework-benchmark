@@ -5,7 +5,7 @@
 1. Loads tools.py and questions.json, and reports mistakes with their line.
 2. Runs every example call, and tests the answer checks against the example answers.
 3. Shows what the model will see for each tool.
-4. Runs a few questions through all five frameworks, with scripted replies instead of Claude.
+4. Runs a few questions through all six frameworks, with scripted replies instead of Claude.
 """
 
 import contextlib
@@ -98,7 +98,7 @@ def _enough_questions(pack: tool_pack.Pack) -> list[dict[str, Any]]:
 
 
 def dry_run(pack: tool_pack.Pack, questions: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Run questions through all five frameworks. The local proxy replies with each question's example."""
+    """Run questions through all six frameworks. The local proxy replies with each question's example."""
     request_diff.set_pack(pack)
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
