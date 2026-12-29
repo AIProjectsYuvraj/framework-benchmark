@@ -115,6 +115,12 @@ class HonestNumbersTests(unittest.TestCase):
         self.assertFalse(none["clear"])
         self.assertEqual(self.compare(500), self.compare(500))  # the same file always gives the same numbers
 
+    def test_a_tool_error_that_ends_the_run_is_not_called_hidden(self):
+        failed = {"type": "tool_call", "name": "calculator", "args": {}, "is_error": True, "raised": True, "duration_ms": 1, "output": "ValueError: no"}
+        for error, stopped in (("ValueError: no", 1), (None, 0)):
+            got = request_diff.analyze([{**run(1, error=error), "trace": [failed]}])["error_handling"]["crewai"]
+            self.assertEqual((got["count"], got["stopped"], got["examples"][0]["stopped"]), (1, stopped, bool(stopped)))
+
     def test_no_margin_from_a_few_questions(self):
         self.assertIsNone(self.compare(500, questions=5))
 

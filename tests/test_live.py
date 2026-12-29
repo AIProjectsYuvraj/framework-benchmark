@@ -340,6 +340,13 @@ class PageLogicTests(unittest.TestCase):
         got = self.js("h.failedRuns({plain: {success_rate: 100}, adk: {success_rate: 20}, crewai: {success_rate: null}}, 1000)")
         self.assertEqual(got, {"plain": 0, "adk": 800, "crewai": None})
 
+    def test_what_a_framework_does_when_a_tool_fails(self):
+        got = self.js("""[{count: 3, stopped: 3, message_passed: 0, flagged: 0}, {count: 3, stopped: 0, message_passed: 0, flagged: 3},
+            {count: 2, message_passed: 2, flagged: 0}, {count: 4, stopped: 1, message_passed: 2, flagged: 0}].map(h.toolFailure)""")
+        self.assertEqual(got, ["stops the whole run", "hides the error message, flags it as an error (is_error) 3/3",
+                               "passes the error message on, does not flag it as an error",
+                               "stops the whole run 1 of 4 times, passes the message on 2 of 3 times, does not flag it as an error"])
+
     def test_run_counts_typed_by_people(self):
         self.assertEqual(self.js('["100,000", " 5000 ", "0", "-3", "abc", "", "1.5", "99999999999999"].map(h.parseRuns)'),
                          [100000, 5000, None, None, None, None, None, None])

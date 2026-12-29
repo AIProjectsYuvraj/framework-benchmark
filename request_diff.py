@@ -1073,12 +1073,14 @@ def analyze(runs: list[dict[str, Any]], queries: list[dict[str, Any]] | None = N
                 if t["is_error"]:
                     got = seen_results[i] if i < len(seen_results) else None
                     examples.append({"query_id": r["query_id"], "tool": t["name"], "tool_output": t["output"][:300],
-                                     "raised": bool(t.get("raised")), "model_saw": got["content"] if got else None,
+                                     "raised": bool(t.get("raised")), "stopped": bool(t.get("raised") and r["error"] and got is None),
+                                     "model_saw": got["content"] if got else None,
                                      "flagged": got["is_error"] if got else None,
                                      # "error: msg" (caught) or "ValueError: msg" (raised): look for msg itself
                                      "message_passed": got is not None and t["output"].split(": ", 1)[-1][:30] in got["content"]})
         distinct = list({(e["query_id"], e["tool"], str(e["model_saw"])): e for e in examples}.values())
         error_handling[fw] = {"count": len(examples), "examples": distinct[:6], "raised": sum(e["raised"] for e in examples),
+                              "stopped": sum(e["stopped"] for e in examples),
                               "message_passed": sum(e["message_passed"] for e in examples),
                               "flagged": sum(bool(e["flagged"]) for e in examples)}
 

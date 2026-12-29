@@ -622,9 +622,8 @@ function renderSummary() {
   const eh = an.error_handling;
   const ehRows = fws.filter((fw) => eh[fw]?.count);
   if (ehRows.length) rows.push(["When a tool fails", ehRows.map((fw) => {
-    const e = eh[fw];
-    const msg = e.message_passed === e.count ? "passes the error message on" : e.message_passed ? `passes the message on ${e.message_passed} of ${e.count} times` : '<span class="bad">hides the error message</span>';
-    return `<b>${esc(LABEL(fw))}</b> ${msg}${e.flagged ? `, flags it as an error (is_error) ${e.flagged}/${e.count}` : ", does not flag it as an error"}`;
+    const text = toolFailure(eh[fw]), bad = /stops the whole run|hides/.test(text);
+    return `<b>${esc(LABEL(fw))}</b> ${bad ? `<span class="bad">${text}</span>` : text}`;
   }).join("; ") + "."]);
 
   const failed = fws.map((fw) => [fw, an.rows.filter((r) => r.framework === fw && r.failure)]).filter(([, rs]) => rs.length);
@@ -652,7 +651,7 @@ function renderSummary() {
     <div class="tiles">${fws.map((fw) => `<div class="tile"><div class="label">${esc(LABEL(fw))}</div>
       <div class="value">${m[fw].correct}/${m[fw].runs} correct</div>
       <div class="sub">p50 ${ms(m[fw].median_wall_ms)} · p95 ${ms(m[fw].p95_wall_ms)}<br>${per1k(m[fw])} per 1,000 runs${m[fw].errors
-        ? `<br><span class="warn">Time and tokens: the ${m[fw].runs - m[fw].errors} runs that finished only</span>` : ""}</div></div>`).join("")}</div>
+        ? `<br><span class="warn">Time and tokens: finished runs only (${m[fw].runs - m[fw].errors})</span>` : ""}</div></div>`).join("")}</div>
     <table class="findings">${rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("")}</table>
     <p class="small warn" style="margin:10px 0 0">${caveats.map(esc).join(" ")}</p>`;
 }
@@ -747,7 +746,7 @@ function renderResults(m) {
 
 function renderVersus(m) {
   const fws = FW().filter((fw) => m[fw].vs_plain);
-  $("versus-note").textContent = fws.length ? "The range is where the true average gap probably lies (95%), judged from how much the gap differs from question to question. “Clear” means the whole range is on one side of zero. It says nothing about other models or other kinds of questions." : "";
+  $("versus-note").textContent = fws.length ? "The range is where the true average gap probably lies (95%), judged from how much the gap differs from question to question. “Clear” means the whole range is on one side of zero. It says nothing about other models, other kinds of questions or other times: Claude's speed changes during the day, so repeat a run before you trust the size of a time gap." : "";
   if (!fws.length) { $("versus").innerHTML = '<tr><td class="muted">Needs at least 10 questions finished by the plain loop and another framework.' + (DATA.status === "running" ? " Calculated when the run ends." : "") + '</td></tr>'; return; }
   const cells = (g, show) => { const s = (v) => `${v < 0 ? "−" : "+"}${show(Math.abs(v))}`;
     return `<td class="num"><b>${s(g.diff)}</b></td><td class="num">${s(g.low)} to ${s(g.high)}</td><td>${g.clear ? "clear" : '<span class="muted">could be chance</span>'}</td>`; };
@@ -896,7 +895,7 @@ function renderAdds() {
     <h3>When a tool fails</h3>
     ${eh?.count ? `<div class="scroll"><table><tr><th>Query</th><th>Tool</th><th>The tool returned</th><th>The model was told</th><th>Flagged as error</th></tr>
       ${eh.examples.map((e) => `<tr><td>Q${e.query_id}</td><td><code>${esc(e.tool)}</code></td><td><code>${esc(e.tool_output)}</code></td>
-        <td><code>${esc(e.model_saw ?? "(not found)")}</code></td><td>${e.flagged ? "yes" : "no"}</td></tr>`).join("")}</table></div>`
+        <td><code>${esc(e.model_saw ?? (e.stopped ? "(nothing: the run stopped)" : "(not found)"))}</code></td><td>${e.flagged ? "yes" : "no"}</td></tr>`).join("")}</table></div>`
       : '<p class="muted small">No tool errors in this run (or this result file predates tool tracing).</p>'}
 
     <h3>Claude's thinking between steps</h3>

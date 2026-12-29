@@ -21,6 +21,17 @@ function failedRuns(metrics, runs) {
   return Object.fromEntries(Object.entries(metrics).map(([fw, m]) => [fw, m.success_rate == null ? null : Math.round(runs * (100 - m.success_rate) / 100)]));
 }
 
+// What happens when a tool fails, from the counts in error_handling.
+function toolFailure(e) {
+  const stopped = e.stopped || 0, told = e.count - stopped, parts = [];
+  if (stopped) parts.push("stops the whole run" + (told ? ` ${stopped} of ${e.count} times` : ""));
+  if (told) {
+    parts.push(e.message_passed === told ? "passes the error message on" : e.message_passed ? `passes the message on ${e.message_passed} of ${told} times` : "hides the error message");
+    parts.push(e.flagged ? `flags it as an error (is_error) ${e.flagged}/${told}` : "does not flag it as an error");
+  }
+  return parts.join(", ");
+}
+
 // Steps for reading: gaps under 10 ms are left out, and the same step twice in a row becomes one with a count.
 function groupSteps(stages) {
   const out = [];
@@ -33,4 +44,4 @@ function groupSteps(stages) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { parseRuns, monthly, failedRuns, groupSteps };
+if (typeof module !== "undefined") module.exports = { parseRuns, monthly, failedRuns, toolFailure, groupSteps };
