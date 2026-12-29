@@ -97,7 +97,7 @@ def main() -> None:
     from request_diff import SUITES, analyze  # imported here because it loads slowly
 
     data = load(Path(sys.argv[1]))
-    queries = SUITES[data.get("suite") or "standard"]
+    queries = data.get("queries") or SUITES[data.get("suite") or "standard"]
     metrics = analyze(data["runs"], queries)["metrics"]
     repeats = data.get("repeats") or 1
     where = f"{data['model_label']}, {len(queries)} queries, {repeats} run{'s' if repeats > 1 else ''} each, {data['started_at'][:10]}"

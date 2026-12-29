@@ -110,6 +110,19 @@ To redraw the charts above from your own run:
 python make_charts.py results/<file>.json
 ```
 
+## Test your own tools
+
+Put your tools (ordinary Python functions) and your questions in a folder, check them for free, then run them through
+all five frameworks:
+
+```bash
+python check_pack.py packs/shop              # a small example to copy
+python request_diff.py --pack packs/shop
+```
+
+See [docs/custom-tools.md](docs/custom-tools.md) for how to write one. Use test data: every question runs at least five
+times.
+
 ## The simpler benchmark
 
 `python benchmark.py` opens a second page at http://127.0.0.1:8001. It compares only the plain loop and LangGraph,
@@ -125,12 +138,12 @@ running both at the same moment on the same questions.
 | `langgraph_agent.py` | The same agent in LangGraph |
 | `queries.json`, `stress_queries.json` | The 30 standard and 5 stress questions, with their answer checks |
 | `fixtures/notes/` | The notes the agents read. Every run starts with a fresh copy |
-| `make_charts.py`, `docs/` | The charts in this README |
+| `tool_pack.py`, `check_pack.py`, `packs/` | Your own tools and questions, the free check, and an example |
+| `make_charts.py`, `docs/` | The charts in this README, and the guide to custom tools |
 | `tests/` | Run with `python -m unittest discover -s tests`. No API calls |
 
 ## Next
 
-- Bring your own tools and questions
 - A larger set of realistic business tools, to see how the added tokens grow with the number of tools
 - MCP servers
 - Multi-agent designs

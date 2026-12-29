@@ -1,0 +1,54 @@
+[
+  {
+    "text": "Where is order A17, and when will it arrive?",
+    "expected": "shipped, arriving on 30 December 2026",
+    "checks": [
+      {"type": "contains_text", "any": ["shipped", "on its way", "in transit"]},
+      {"type": "contains_text", "any": ["2026-12-30", "december 30", "30 december", "dec 30", "30 dec", "30th"]}
+    ],
+    "example": {
+      "calls": [{"tool": "get_order", "args": {"order_id": "A17"}, "returns": "shipped"}],
+      "answer": "Order A17 has shipped and should arrive on 30 December 2026."
+    }
+  },
+  {
+    "text": "What is the combined total of all orders placed by Priya Shah?",
+    "expected": "174.75 dollars",
+    "checks": [{"type": "contains_number", "value": 174.75, "tolerance": 0.005}],
+    "example": {
+      "calls": [
+        {"tool": "find_orders", "args": {"customer": "Priya Shah"}, "returns": "B02"},
+        {"tool": "get_order", "args": {"order_id": "A17"}, "returns": "129.5"},
+        {"tool": "get_order", "args": {"order_id": "B02"}, "returns": "45.25"}
+      ],
+      "answer": "Priya Shah's two orders come to $174.75."
+    }
+  },
+  {
+    "text": "Order B02 arrived broken. Refund it in full and tell me the amount.",
+    "expected": "refunds 45.25 dollars for B02",
+    "checks": [
+      {"type": "tool_called", "tool": "refund_order", "args": {"order_id": "B02", "amount": 45.25}},
+      {"type": "contains_number", "value": 45.25, "tolerance": 0.005}
+    ],
+    "example": {
+      "calls": [
+        {"tool": "get_order", "args": {"order_id": "B02"}, "returns": "45.25"},
+        {"tool": "refund_order", "args": {"order_id": "B02", "amount": 45.25}, "returns": "refunded"}
+      ],
+      "answer": "I refunded order B02 in full: $45.25."
+    }
+  },
+  {
+    "text": "What is the status of order Z99?",
+    "expected": "says there is no such order (the tool raises an error)",
+    "checks": [
+      {"type": "no_crash"},
+      {"type": "contains_text", "any": ["no order", "not found", "doesn't exist", "does not exist", "couldn't find", "could not find", "unable to find", "can't find", "cannot find"]}
+    ],
+    "example": {
+      "calls": [{"tool": "get_order", "args": {"order_id": "Z99"}, "raises": "no order Z99"}],
+      "answer": "There is no order Z99 in the system."
+    }
+  }
+]

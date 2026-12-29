@@ -230,6 +230,9 @@ def run_agent(
     client: Any = None,
     trace: list | None = None,
     notes_dir: Path | None = None,
+    tools: list[dict[str, Any]] | None = None,  # other tool definitions, with `run` to run them
+    run: Any = None,
+    system: str = SYSTEM_PROMPT,
 ) -> str:
     client = client or anthropic.Anthropic()  # reads ANTHROPIC_API_KEY (or your `ant auth login` profile)
     notes_dir = notes_dir or NOTES_DIR
@@ -241,8 +244,8 @@ def run_agent(
         response = client.beta.messages.create(
             model=model,
             max_tokens=16000,
-            system=SYSTEM_PROMPT,
-            tools=TOOLS,
+            system=system,
+            tools=tools or TOOLS,
             messages=messages,
             **request_options(model),
         )
@@ -263,7 +266,7 @@ def run_agent(
         for block in response.content:
             if block.type == "tool_use":
                 started = time.perf_counter()
-                output, is_error = run_tool(block.name, block.input, notes_dir)
+                output, is_error = (run or run_tool)(block.name, block.input, notes_dir)
                 trace.append({
                     "type": "tool_call", "turn": turn, "name": block.name, "args": block.input,
                     "duration_ms": round((time.perf_counter() - started) * 1000, 3),

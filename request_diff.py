@@ -14,6 +14,7 @@ framework's own docs show. Nothing else is configured, so the defaults are what 
     python request_diff.py                   then open http://127.0.0.1:8002
 
     python request_diff.py --fake            dry runs by default: the proxy answers itself, no API calls
+    python request_diff.py --pack packs/shop your own tools and questions (see tool_pack.py)
 
 API keys are forwarded to Anthropic but never stored or shown.
 """
@@ -27,20 +28,23 @@ for _key, _value in {"CREWAI_DISABLE_TELEMETRY": "true", "CREWAI_TRACING_ENABLED
 
 import argparse
 import asyncio
+import contextlib
 import difflib
 import importlib.metadata
 import importlib.util
+import io
 import json
 import re
 import shutil
 import statistics
+import sys
 import tempfile
 import threading
 import time
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any, Callable
 
 import anthropic
 import httpx
@@ -51,7 +55,9 @@ from pydantic import BaseModel, Field
 
 import langgraph_agent
 import simple_agent
-from benchmark import FAKE_SCRIPTS, FIXTURES, MODELS, QUERIES, RESULTS_DIR, cost_usd, evaluate, fill
+import tool_pack
+from benchmark import FAKE_SCRIPTS, FIXTURES, MODELS, QUERIES, RESULTS_DIR, _pct, cost_usd, evaluate, fill
+from tool_pack import Toolkit
 
 HERE = Path(__file__).parent
 UPSTREAM = "https://api.anthropic.com"
@@ -59,8 +65,17 @@ PORT = 8002
 MAX_TURNS = simple_agent.MAX_TURNS
 SYSTEM_PROMPT = simple_agent.SYSTEM_PROMPT
 STRESS_QUERIES: list[dict[str, Any]] = json.loads((HERE / "stress_queries.json").read_text(encoding="utf-8"))
-SUITES = {"standard": QUERIES, "stress": STRESS_QUERIES}
+SUITES = {"standard": QUERIES, "stress": STRESS_QUERIES}  # plus "custom" when a pack is loaded
 ALL_QUERIES = QUERIES + STRESS_QUERIES
+PACK: tool_pack.Pack | None = None
+
+
+def set_pack(pack: tool_pack.Pack) -> None:
+    """Add a pack's questions as the "custom" suite."""
+    global PACK
+    PACK = pack
+    SUITES["custom"] = pack.questions
+    ALL_QUERIES[:] = QUERIES + STRESS_QUERIES + pack.questions
 
 # Dry-run scripts for the stress queries. Long answers are about 1,200 tokens, so a request with a lower
 # max_tokens gets cut off by the fake model exactly as the real API would cut it off.
@@ -180,32 +195,37 @@ def make_tools(notes_dir: Path, trace: list[dict[str, Any]], raise_errors: bool 
     return [calculator, get_time, unit_convert, save_note, read_note, list_notes]
 
 
+BUILT_IN = Toolkit(SYSTEM_PROMPT, simple_agent.TOOLS, make_tools, simple_agent.run_tool)
+
+
 # ===================================================================== one runner per framework
 # Each takes the same inputs and returns the final answer text. base_url points at the proxy.
 
 
-def run_plain(task: str, model: str, base_url: str, api_key: str | None, notes_dir: Path, trace: list, raise_errors: bool = False) -> str:
+def run_plain(task: str, model: str, base_url: str, api_key: str | None, notes_dir: Path, trace: list, raise_errors: bool, kit: Toolkit) -> str:
     client = anthropic.Anthropic(base_url=base_url, api_key=api_key)
-    return simple_agent.run_agent(task, model=model, client=client, trace=trace, notes_dir=notes_dir)
+    return simple_agent.run_agent(task, model=model, client=client, trace=trace, notes_dir=notes_dir,
+                                  tools=kit.definitions, run=kit.run, system=kit.system_prompt)
 
 
-def run_langgraph(task: str, model: str, base_url: str, api_key: str | None, notes_dir: Path, trace: list, raise_errors: bool = False) -> str:
+def run_langgraph(task: str, model: str, base_url: str, api_key: str | None, notes_dir: Path, trace: list, raise_errors: bool, kit: Toolkit) -> str:
     client = anthropic.Anthropic(base_url=base_url, api_key=api_key)
-    return langgraph_agent.run_agent(task, model=model, client=client, trace=trace, notes_dir=notes_dir)
+    return langgraph_agent.run_agent(task, model=model, client=client, trace=trace, notes_dir=notes_dir,
+                                     tools=kit.definitions, run=kit.run, system=kit.system_prompt)
 
 
-def run_crewai(task: str, model: str, base_url: str, api_key: str | None, notes_dir: Path, trace: list, raise_errors: bool = False) -> str:
+def run_crewai(task: str, model: str, base_url: str, api_key: str | None, notes_dir: Path, trace: list, raise_errors: bool, kit: Toolkit) -> str:
     from crewai import LLM, Agent, Crew, Task
     from crewai.tools import tool as crew_tool
 
     llm = LLM(model=f"anthropic/{model}", base_url=base_url, api_key=api_key or os.environ.get("ANTHROPIC_API_KEY"))
-    agent = Agent(role="Assistant", goal="Answer the user's request", backstory=SYSTEM_PROMPT, llm=llm,
-                  tools=[crew_tool(f) for f in make_tools(notes_dir, trace, raise_errors)], max_iter=MAX_TURNS, verbose=False)
+    agent = Agent(role="Assistant", goal="Answer the user's request", backstory=kit.system_prompt, llm=llm,
+                  tools=[crew_tool(f) for f in kit.functions(notes_dir, trace, raise_errors)], max_iter=MAX_TURNS, verbose=False)
     job = Task(description=task, expected_output="The answer to the user's request", agent=agent)
     return str(Crew(agents=[agent], tasks=[job], verbose=False).kickoff())
 
 
-def run_adk(task: str, model: str, base_url: str, api_key: str | None, notes_dir: Path, trace: list, raise_errors: bool = False) -> str:
+def run_adk(task: str, model: str, base_url: str, api_key: str | None, notes_dir: Path, trace: list, raise_errors: bool, kit: Toolkit) -> str:
     from google.adk.agents import LlmAgent
     from google.adk.agents.run_config import RunConfig
     from google.adk.models.anthropic_llm import AnthropicLlm
@@ -214,7 +234,8 @@ def run_adk(task: str, model: str, base_url: str, api_key: str | None, notes_dir
 
     async def go() -> str:
         llm = AnthropicLlm(model=model, client=anthropic.AsyncAnthropic(base_url=base_url, api_key=api_key))
-        agent = LlmAgent(name="assistant", model=llm, instruction=SYSTEM_PROMPT, tools=make_tools(notes_dir, trace, raise_errors))
+        agent = LlmAgent(name="assistant", model=llm, instruction=kit.system_prompt,
+                         tools=kit.functions(notes_dir, trace, raise_errors))
         runner = InMemoryRunner(agent=agent, app_name="request_diff")
         session = await runner.session_service.create_session(app_name="request_diff", user_id="user")
         message = types.Content(role="user", parts=[types.Part(text=task)])
@@ -228,14 +249,15 @@ def run_adk(task: str, model: str, base_url: str, api_key: str | None, notes_dir
     return asyncio.run(go())
 
 
-def run_agent_framework(task: str, model: str, base_url: str, api_key: str | None, notes_dir: Path, trace: list, raise_errors: bool = False) -> str:
+def run_agent_framework(task: str, model: str, base_url: str, api_key: str | None, notes_dir: Path, trace: list, raise_errors: bool, kit: Toolkit) -> str:
     from agent_framework import Agent
     from agent_framework.anthropic import AnthropicClient
 
     async def go() -> str:
         client = AnthropicClient(model=model, anthropic_client=anthropic.AsyncAnthropic(base_url=base_url, api_key=api_key))
         client.function_invocation_configuration["max_iterations"] = MAX_TURNS
-        agent = Agent(client=client, name="assistant", instructions=SYSTEM_PROMPT, tools=make_tools(notes_dir, trace, raise_errors))
+        agent = Agent(client=client, name="assistant", instructions=kit.system_prompt,
+                      tools=kit.functions(notes_dir, trace, raise_errors))
         response = await agent.run(task)
         return response.text
 
@@ -323,12 +345,15 @@ def _fake_message(body: dict[str, Any]) -> dict[str, Any]:
     every real tool is exercised with real arguments. Tokens are estimated from request size."""
     messages = body.get("messages") or []
     first = _content_text(messages[0].get("content")) if messages else ""
-    query = next((q for q in ALL_QUERIES if q["text"] in first), None)
+    query = max((q for q in ALL_QUERIES if q["text"] in first), key=lambda q: len(q["text"]), default=None)
     names = {t.get("name") for t in body.get("tools") or [] if isinstance(t, dict)}
     step = sum(1 for m in messages if m.get("role") == "user" and isinstance(m.get("content"), list)
                and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in m["content"]))
-    scripts = {**FAKE_SCRIPTS, **STRESS_FAKE}
-    steps, final = scripts[query["id"]] if query else ([], "Dry run: this is a fake answer from the proxy.")
+    steps, final = [], "Dry run: this is a fake answer from the proxy."
+    if query and "example" in query:  # a question from a pack: replay its worked example
+        steps, final = [[(c["tool"], c["args"])] for c in query["example"]["calls"]], query["example"]["answer"]
+    elif query:
+        steps, final = {**FAKE_SCRIPTS, **STRESS_FAKE}[query["id"]]
     calls = [(n, {k: fill(v) for k, v in a.items()}) for n, a in steps[step]] if step < len(steps) else []
     calls = [(n, a) for n, a in calls if n in names]
     if calls:
@@ -444,9 +469,47 @@ def _is_llm_call(c: dict[str, Any]) -> bool:
     return c["method"] == "POST" and c["path"].split("?")[0].rstrip("/").endswith("/v1/messages")
 
 
+def _is_call(event: dict[str, Any], tool: str, args: dict[str, Any]) -> bool:
+    """Was this a successful call of `tool` with these arguments? Ignores letter case, and 45.25 equals "45.250"."""
+    if event.get("type") != "tool_call" or event["name"] != tool or event["is_error"]:
+        return False
+
+    def same(a: Any, b: Any) -> bool:
+        try:
+            return abs(float(a) - float(b)) < 1e-9
+        except (TypeError, ValueError):
+            return str(a).strip().lower() == str(b).strip().lower()
+
+    return all(k in event["args"] and same(event["args"][k], v) for k, v in args.items())
+
+
+def failure(run: dict[str, Any]) -> dict[str, str] | None:
+    """Why a run failed, so a broken tool is not mistaken for a broken framework or a wrong answer."""
+    if run.get("correct"):
+        return None
+    error = run.get("error")
+    requests = run.get("requests") or []
+    tools = [t for t in run.get("trace") or [] if t.get("type") == "tool_call"]
+    label = FRAMEWORKS.get(run["framework"], {}).get("label", run["framework"])
+    api_error = next((c["error"] for c in requests if c.get("error")), None)
+    if error and api_error:
+        return {"kind": "api", "detail": f"API error: {api_error[:300]}"}
+    raised = next((t for t in reversed(tools) if t.get("raised")), None)
+    if error and raised and raised["output"].split(": ", 1)[-1][:60] in error:
+        return {"kind": "tool", "detail": f"the tool {raised['name']} raised {raised['output'][:200]}, and {label} stopped the run"}
+    if error:
+        return {"kind": "framework", "detail": f"{label} stopped with an error: {error[:300]}"}
+    if any(c.get("stop_reason") == "max_tokens" for c in requests if _is_llm_call(c)):
+        return {"kind": "cut off", "detail": "the answer was cut off by max_tokens"}
+    failed = [c.removeprefix("FAIL: ") for c in run.get("checks") or [] if c.startswith("FAIL")]
+    broken = sorted({t["name"] for t in tools if t["is_error"]})
+    return {"kind": "answer", "detail": "the answer failed these checks: " + "; ".join(failed)
+            + (f" (tool errors in this run: {', '.join(broken)})" if broken else "")}
+
+
 def evaluate_run(query: dict[str, Any], answer: str, tools_used: list[str], notes_dir: Path,
-                 error: str | None, truncated: bool) -> tuple[bool, list[str]]:
-    """The stress checks (no_crash, not_truncated, min_words) plus every standard check from benchmark.py."""
+                 error: str | None, truncated: bool, trace: list[dict[str, Any]] | None = None) -> tuple[bool, list[str]]:
+    """The stress checks (no_crash, not_truncated, min_words), tool_called, and every standard check from benchmark.py."""
     lines = []
     for c in query["checks"]:
         if c["type"] == "no_crash":
@@ -459,8 +522,11 @@ def evaluate_run(query: dict[str, Any], answer: str, tools_used: list[str], note
         elif c["type"] == "any_of" and not error:  # passes if any one of its checks passes
             ok = any(evaluate({**query, "checks": [sub]}, answer, tools_used, notes_dir)[0] for sub in c["checks"])
             lines.append(f"{'PASS' if ok else 'FAIL'}: {c['desc']}")
-    others = [c for c in query["checks"] if c["type"] not in ("no_crash", "not_truncated", "min_words", "any_of")]
-    if others or (error and any(c["type"] == "any_of" for c in query["checks"])):
+        elif c["type"] == "tool_called" and not error:
+            ok = any(_is_call(t, c["tool"], c.get("args", {})) for t in trace or [])
+            lines.append(f"{'PASS' if ok else 'FAIL'}: called {c['tool']}({', '.join(f'{k}={v!r}' for k, v in c.get('args', {}).items())})")
+    others = [c for c in query["checks"] if c["type"] not in ("no_crash", "not_truncated", "min_words", "any_of", "tool_called")]
+    if others or (error and any(c["type"] in ("any_of", "tool_called") for c in query["checks"])):
         if error:
             lines.append("FAIL: run crashed, other checks not run")
         elif others:
@@ -476,6 +542,7 @@ def run_one(fw: str, query: dict[str, Any], model: str, fake: bool, repeat: int 
     notes_dir = Path(tempfile.mkdtemp(prefix=f"diff_{fw}_"))
     shutil.copytree(FIXTURES, notes_dir, dirs_exist_ok=True)
     trace: list[dict[str, Any]] = []
+    kit = PACK.toolkit() if PACK and "pack" in query else BUILT_IN
     answer, error = "", None
     started, t0 = time.time(), time.perf_counter()
     if not _installed(FRAMEWORKS[fw]["module"]):
@@ -484,7 +551,7 @@ def run_one(fw: str, query: dict[str, Any], model: str, fake: bool, repeat: int 
         try:
             answer = RUNNERS[fw](query["text"], model, f"http://127.0.0.1:{PORT}/proxy/{run_id}",
                                  "fake-key" if fake else None, notes_dir, trace,
-                                 bool(query.get("raise_tool_errors"))) or ""
+                                 bool(query.get("raise_tool_errors")), kit) or ""
         except Exception as exc:  # one framework failing must not stop the experiment
             error = f"{type(exc).__name__}: {exc}"[:800]
     wall_ms = (time.perf_counter() - t0) * 1000
@@ -497,7 +564,7 @@ def run_one(fw: str, query: dict[str, Any], model: str, fake: bool, repeat: int 
         error = "API error: " + api_errors[0][:600]
     tools_used = [t["name"] for t in trace if t["type"] == "tool_call"]
     truncated = any(c.get("stop_reason") == "max_tokens" for c in requests if _is_llm_call(c))
-    correct, checks = evaluate_run(query, answer, tools_used, notes_dir, error, truncated)
+    correct, checks = evaluate_run(query, answer, tools_used, notes_dir, error, truncated, trace)
     shutil.rmtree(notes_dir, ignore_errors=True)
     return {"framework": fw, "query_id": query["id"], "repeat": repeat, "model": model, "answer": answer, "error": error,
             "correct": correct, "checks": checks, "started": started, "ended": ended, "wall_ms": round(wall_ms, 1),
@@ -529,7 +596,8 @@ def rescore_file(path: Path) -> None:
             kept += 1
             continue
         truncated = any(c.get("stop_reason") == "max_tokens" for c in r.get("requests") or [] if _is_llm_call(c))
-        correct, checks = evaluate_run(q, r.get("answer") or "", r.get("tools_used") or [], FIXTURES, r.get("error"), truncated)
+        correct, checks = evaluate_run(q, r.get("answer") or "", r.get("tools_used") or [], FIXTURES, r.get("error"),
+                                       truncated, r.get("trace"))
         if correct != r.get("correct"):
             changed += 1
             print(f"  {r['framework']:<16} Q{r['query_id']} run {r.get('repeat', 1)}: "
@@ -639,6 +707,22 @@ def _first_request(run: dict[str, Any]) -> dict[str, Any] | None:
     return next((c for c in run["requests"] if _is_llm_call(c) and isinstance(c.get("body"), dict)), None)
 
 
+P95_MIN_RUNS = 20  # with fewer runs, the 95th percentile is just the slowest one
+
+
+def _cost_per_1k(rows: list[dict[str, Any]], model: str) -> dict[str, float] | None:
+    """Average dollars per 1,000 runs, split by what was paid for."""
+    if not rows or model not in MODELS:
+        return None
+    price: dict[str, Any] = MODELS[model]
+    kinds = {"input": "input_tokens", "cache_write": "cache_write_tokens", "cache_read": "cache_read_tokens", "output": "output_tokens"}
+    tokens = {kind: statistics.fmean(x[key] for x in rows) for kind, key in kinds.items()}
+    cost = {kind: tokens[kind] * price[kind] / 1000 for kind in kinds}
+    prompt = tokens["input"] + tokens["cache_write"] + tokens["cache_read"]
+    return {**{k: round(v, 6) for k, v in cost.items()}, "total": round(sum(cost.values()), 6),
+            "without_cache": round((prompt * price["input"] + tokens["output"] * price["output"]) / 1000, 6)}
+
+
 def analyze(runs: list[dict[str, Any]], queries: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     queries = queries or QUERIES
     rows = []
@@ -646,7 +730,7 @@ def analyze(runs: list[dict[str, Any]], queries: list[dict[str, Any]] | None = N
     for r in runs:  # runs are stored in the order they ran; a framework's first run pays its start-up cost
         rows.append({**{k: r.get(k) for k in ("framework", "query_id", "answer", "error", "correct", "checks",
                                                "wall_ms", "tools_used")}, "repeat": r.get("repeat", 1),
-                     **derive(r), "cold": r["framework"] not in seen, "request_count": len(r.get("requests") or [])})
+                     "failure": failure(r), **derive(r), "cold": r["framework"] not in seen, "request_count": len(r.get("requests") or [])})
         seen.add(r["framework"])
     by_fw: dict[str, list[dict[str, Any]]] = {fw: [r for r in runs if r["framework"] == fw] for fw in FRAMEWORKS}
     rows_fw = {fw: [x for x in rows if x["framework"] == fw] for fw in FRAMEWORKS}
@@ -676,6 +760,9 @@ def analyze(runs: list[dict[str, Any]], queries: list[dict[str, Any]] | None = N
             if prompt_total else 0,
             "total_cost_usd": round(sum(x["cost_usd"] for x in rs), 6), "avg_cost_usd": avg(ok, "cost_usd"),
             "warm_runs": len(warm),
+            "success_rate": round(100 * sum(bool(x["correct"]) for x in rs) / len(rs), 1) if rs else None,
+            "p95_wall_ms": round(_pct(walls, 95), 1) if len(walls) >= P95_MIN_RUNS else None,
+            "cost_per_1k": _cost_per_1k(ok, by_fw[fw][0].get("model", "") if by_fw[fw] else ""),
             "median_wall_ms": round(statistics.median(walls), 1) if walls else None,
             "min_wall_ms": walls[0] if walls else None, "max_wall_ms": walls[-1] if walls else None,
             "avg_wall_ms": avg(warm, "wall_ms"),
@@ -752,7 +839,7 @@ def analyze(runs: list[dict[str, Any]], queries: list[dict[str, Any]] | None = N
         qid = common[0] if common else next(iter(mine))
         req, ref = mine[qid], base.get(qid)
         body, ref_body = req["body"], (ref or {}).get("body") or {}
-        query_text = next((q["text"] for q in ALL_QUERIES if q["id"] == qid), "")
+        query_text = next((q["text"] for q in [*queries, *ALL_QUERIES] if q["id"] == qid), "")
         user0 = _content_text((body.get("messages") or [{}])[0].get("content"))
         systems = {_system_text(r["body"]) for r in mine.values()}
         params = {k: v for k, v in body.items() if k not in ("messages", "system", "tools")}
@@ -773,7 +860,7 @@ def analyze(runs: list[dict[str, Any]], queries: list[dict[str, Any]] | None = N
         adds[fw] = {
             "query_id": qid,
             "system": _system_text(body), "system_chars": len(_system_text(body)),
-            "system_segments": _segments(SYSTEM_PROMPT, _system_text(body)),
+            "system_segments": _segments(_system_text(ref_body) or SYSTEM_PROMPT, _system_text(body)),
             "system_varies_by_query": len(systems) > 1,
             "user_message": user0, "user_segments": _segments(query_text, user0),
             "messages_in_first_request": len(body.get("messages") or []),
@@ -804,12 +891,15 @@ class DiffExperiment:
         self.runs: list[dict[str, Any]] = []
         self.total = len(SUITES[suite]) * len(FRAMEWORKS) * repeats
         self.current = ""
+        # Saved with the results, so they can be opened later without the pack.
+        self.custom = {"pack": PACK.name, "queries": PACK.questions} if PACK and suite == "custom" else {}
 
     def meta(self) -> dict[str, Any]:
         return {"id": self.id, "model": self.model, "model_label": MODELS[self.model]["label"], "fake": self.fake,
                 "status": self.status, "error": self.error, "started_at": self.started_at,
                 "finished_at": self.finished_at, "done": len(self.runs), "total": self.total,
-                "current": self.current, "frameworks": framework_info(), "suite": self.suite, "repeats": self.repeats}
+                "current": self.current, "frameworks": framework_info(), "suite": self.suite, "repeats": self.repeats,
+                **self.custom}
 
     def save(self) -> None:
         RESULTS_DIR.mkdir(exist_ok=True)
@@ -855,7 +945,7 @@ def _load(exp_id: str) -> dict[str, Any]:
 class StartRequest(BaseModel):
     model: str
     fake: bool = False
-    suite: Literal["standard", "stress"] = "standard"
+    suite: str = "standard"
     repeats: int = Field(1, ge=1, le=5)
 
 
@@ -867,7 +957,7 @@ def index() -> FileResponse:
 @app.get("/api/config")
 def config() -> dict[str, Any]:
     return {"frameworks": framework_info(), "models": MODELS, "queries": QUERIES, "suites": SUITES, "system_prompt": SYSTEM_PROMPT,
-            "tools": simple_agent.TOOLS, "max_turns": MAX_TURNS, "default_fake": DEFAULT_FAKE,
+            "tools": simple_agent.TOOLS, "max_turns": MAX_TURNS, "default_fake": DEFAULT_FAKE, "pack": PACK.name if PACK else None,
             "running": next((e.id for e in EXPERIMENTS.values() if e.status == "running"), None)}
 
 
@@ -875,6 +965,8 @@ def config() -> dict[str, Any]:
 def start(req: StartRequest) -> dict[str, str]:
     if req.model not in MODELS:
         raise HTTPException(400, "unknown model")
+    if req.suite not in SUITES:
+        raise HTTPException(400, "unknown query set")
     if any(e.status == "running" for e in EXPERIMENTS.values()):
         raise HTTPException(409, "an experiment is already running")
     exp = DiffExperiment(req.model, req.fake, req.suite, req.repeats)
@@ -891,7 +983,7 @@ def get_diff(exp_id: str) -> JSONResponse:
         r.setdefault("model", data.get("model"))  # older result files stored the model once, not per run
     suite = data.get("suite") or "standard"
     return JSONResponse({**data, "suite": suite, "repeats": data.get("repeats") or 1,
-                         "analysis": analyze(runs, SUITES[suite])})
+                         "analysis": analyze(runs, data.get("queries") or SUITES[suite])})
 
 
 @app.get("/api/diff/{exp_id}/requests")
@@ -910,10 +1002,28 @@ def list_diffs() -> list[dict[str, Any]]:
     for path in sorted(RESULTS_DIR.glob("diff_*.json"), reverse=True) if RESULTS_DIR.is_dir() else []:
         try:
             d = json.loads(path.read_text(encoding="utf-8"))
-            out.append({k: d.get(k) for k in ("id", "model_label", "fake", "status", "started_at", "done", "total", "suite", "repeats")})
+            out.append({k: d.get(k) for k in ("id", "model_label", "fake", "status", "started_at", "done", "total", "suite", "repeats", "pack")})
         except Exception:
             continue
     return out
+
+
+def _open_pack(folder: str) -> None:
+    """Load a pack and run its example calls. Stops here if anything is wrong, before any paid run."""
+    import check_pack  # imported here because it imports this file
+
+    try:
+        pack = tool_pack.load_pack(folder)
+        with contextlib.redirect_stdout(io.StringIO()):
+            problems = check_pack.check_examples(pack)
+    except tool_pack.PackError as exc:
+        problems = exc.problems
+    if problems:
+        sys.exit("\n".join(f"PROBLEM  {p}" for p in problems) + f"\nFor details run:  python check_pack.py {folder}")
+    for warning in pack.warnings:
+        print(f"WARNING  {warning}")
+    set_pack(pack)
+    print(f"  Pack {pack.name}: {len(pack.definitions)} tools, {len(pack.questions)} questions")
 
 
 def main() -> None:
@@ -923,7 +1033,10 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8002)
     parser.add_argument("--fake", action="store_true", help="tick 'dry run' by default (no API calls)")
     parser.add_argument("--rescore", metavar="RESULT_FILE", help="re-check a saved result file with the current checks, then exit")
+    parser.add_argument("--pack", metavar="FOLDER", help="add your own tools and questions, e.g. packs/shop")
     args = parser.parse_args()
+    if args.pack:
+        _open_pack(args.pack)
     if args.rescore:
         path = Path(args.rescore)
         rescore_file(path if path.is_file() else RESULTS_DIR / Path(args.rescore).name)

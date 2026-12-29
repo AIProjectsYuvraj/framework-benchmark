@@ -14,6 +14,7 @@ import argparse
 import csv
 import io
 import json
+import math
 import random
 import re
 import shutil
@@ -427,7 +428,8 @@ def _pct(values: list[float], p: float) -> float:
     if not values:
         return 0
     ordered = sorted(values)
-    return ordered[min(len(ordered) - 1, max(0, round(p / 100 * len(ordered) + 0.5) - 1))]
+    rank = math.ceil(round(p / 100 * len(ordered), 9))  # nearest rank: at least p% of the values are this or lower
+    return ordered[max(0, rank - 1)]
 
 
 def summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:

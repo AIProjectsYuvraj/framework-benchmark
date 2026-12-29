@@ -254,8 +254,8 @@ def agent_node(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
     response = run["client"].beta.messages.create(
         model=run["model"],
         max_tokens=16000,
-        system=SYSTEM_PROMPT,
-        tools=TOOLS,
+        system=run["system"],
+        tools=run["tools"],
         messages=state["messages"],
         **request_options(run["model"]),
     )
@@ -280,7 +280,7 @@ def tools_node(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
     for block in last["content"]:
         if block.type == "tool_use":
             started = time.perf_counter()
-            output, is_error = run_tool(block.name, block.input, run["notes_dir"])
+            output, is_error = run["run_tool"](block.name, block.input, run["notes_dir"])
             run["trace"].append({
                 "type": "tool_call", "turn": state["turns"], "name": block.name, "args": block.input,
                 "duration_ms": round((time.perf_counter() - started) * 1000, 3),
@@ -321,6 +321,9 @@ def run_agent(
     client: Any = None,
     trace: list | None = None,
     notes_dir: Path | None = None,
+    tools: list[dict[str, Any]] | None = None,  # other tool definitions, with `run` to run them
+    run: Any = None,
+    system: str = SYSTEM_PROMPT,
 ) -> str:
     trace = trace if trace is not None else []
     config = {
@@ -329,6 +332,9 @@ def run_agent(
             "model": model,
             "trace": trace,
             "notes_dir": notes_dir or NOTES_DIR,
+            "tools": tools or TOOLS,
+            "run_tool": run or run_tool,
+            "system": system,
         },
         "recursion_limit": 2 * MAX_TURNS + 5,
     }
