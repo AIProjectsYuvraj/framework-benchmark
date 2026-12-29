@@ -16,6 +16,11 @@ function monthly(metrics, runs) {
     cost: cost(m), costDiff: diff(cost(m), cost(metrics.plain)), hours: hours(m), hoursDiff: diff(hours(m), hours(metrics.plain)) }]));
 }
 
+// How many of those runs would crash or answer wrongly, at this run's success rate.
+function failedRuns(metrics, runs) {
+  return Object.fromEntries(Object.entries(metrics).map(([fw, m]) => [fw, m.success_rate == null ? null : Math.round(runs * (100 - m.success_rate) / 100)]));
+}
+
 // Steps for reading: gaps under 10 ms are left out, and the same step twice in a row becomes one with a count.
 function groupSteps(stages) {
   const out = [];
@@ -28,4 +33,4 @@ function groupSteps(stages) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { parseRuns, monthly, groupSteps };
+if (typeof module !== "undefined") module.exports = { parseRuns, monthly, failedRuns, groupSteps };

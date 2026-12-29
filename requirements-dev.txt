@@ -1,0 +1,3 @@
+# Checks: ruff check . && mypy . && python -m unittest discover -s tests
+ruff==0.17.8
+mypy==2.5.0

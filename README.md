@@ -33,6 +33,19 @@ on LangGraph. The LangGraph agent in the table calls the Anthropic SDK directly 
 3. **Set `max_tokens` yourself, and catch errors inside your tools.** Those two steps avoid every stress test failure
    below.
 4. **Turn on prompt caching.** It is why CrewAI costs the least while sending more tokens than the plain loop.
+5. **CrewAI drops Claude's thinking between steps.** Anthropic asks for thinking to be sent back with the tool results. In
+   60 runs, CrewAI never did; the other four did. It made no difference to these answers, but it might on harder tasks.
+
+### Real gap or chance?
+
+Average difference from the plain loop on the same questions, with the range where the true gap probably lies (95%):
+
+| Framework | Time per run | | Cost per 1,000 runs | |
+|---|---|---|---|---|
+| LangGraph | +0.08 s (−0.11 to +0.28) | could be chance | +$0.01 (−$0.02 to +$0.05) | could be chance |
+| CrewAI | +4.54 s (+4.05 to +5.06) | clear | −$0.31 (−$0.34 to −$0.28) | clear |
+| Google ADK | +0.14 s (−0.05 to +0.37) | could be chance | +$0.08 (+$0.05 to +$0.13) | clear |
+| Microsoft Agent Framework | +0.49 s (+0.23 to +0.76) | clear | +$0.06 (+$0.02 to +$0.10) | clear |
 
 ### Why CrewAI is the cheapest and the slowest
 
@@ -41,8 +54,12 @@ default, so 82% of its input was read from the cache, at a tenth of the normal p
 Without caching, the same tokens would cost $0.88 per 1,000 runs, the most of the five. The other frameworks would also
 get cheaper with caching on.
 
-It is slower because it makes about two extra `count_tokens` calls for each model call. They added 2.8 seconds per run,
-30% of its total. The gaps between the other four come mostly from the model, which varies from run to run.
+Our runs also followed each other closely, so nearly every CrewAI run found text that an earlier run had already saved.
+Without that, 1,000 runs would cost about $0.58: still the cheapest, by less.
+
+About 2.8 of its extra 4.5 seconds per run come from `count_tokens` requests: it makes about two for each model call. Most
+of the rest is longer waiting for the model. CrewAI's replies were longer (620 output tokens against 509), and it sends a
+longer prompt without Claude's earlier thinking. We haven't tested which of these causes it.
 
 ![Average time per run: CrewAI 9.04 seconds, the other four between 4.46 and 4.95 seconds](docs/time.svg)
 
@@ -85,12 +102,15 @@ existed. Google ADK stopped without an answer. The other three said there was no
 
 ### How far to trust this
 
-- One model, with two runs per standard question and one per stress question. Treat small differences in time, tokens or
-  cost as chance.
+- One model, with two runs per standard question and one per stress question. The questions are short, and only one ran at
+  a time. Long conversations and many users at once are not tested.
+- In these runs the frameworks always took turns in the same order. The program now changes the order for every question.
 - What each framework sends is not chance: it follows from the framework's defaults, for the versions listed in
   [requirements-diff.txt](requirements-diff.txt).
-- Costs use the prices in `benchmark.py`. The price for saving to the cache is an estimate.
-- Cached text expires. With long gaps between requests, caching saves less than it did here.
+- Costs use the list prices in `benchmark.py`.
+- CrewAI needs a role and a goal for each agent. We wrote a short one, so some of its 200 extra tokens are our wording.
+- Time and tokens cover only the runs that finished. The page also shows the cost per 1,000 correct answers, which counts
+  the crashed and wrong runs too.
 - With every framework at 100%, these questions can't show which framework gives better answers.
 
 ## Quick start
@@ -125,6 +145,10 @@ server stops. You can also set `ANTHROPIC_API_KEY` before you start the server.
 Untick "Dry run", pick a Claude model, a question set and 1 to 5 runs per question. The 30 standard questions across all
 six frameworks cost about $0.14 with Claude Haiku 5.5. Larger models cost more.
 
+A run stops by itself at the spending limit on the page, $1 unless you change it. The limit is checked between runs, so the
+last run can go slightly over. The Stop button also ends after the current run. Both keep the results so far. Only a
+browser on the same computer can start or stop runs.
+
 The proxy forwards your key to Anthropic but never saves it. Results are saved in `results/`, including the full text
 of every request, and git ignores that folder.
 
@@ -133,7 +157,10 @@ The page shows:
 - **Connected tools:** what each tool does, its inputs, and whether every framework really sent it to the model
 - **Live view:** each step of a run while it happens, in all six frameworks on the same time scale
 - **Latency by stage:** p50 and p95 for setup, model, extra API calls, tools and framework code
-- **Cost per month:** an estimate for the number of runs you enter
+- **Real gap or chance:** the difference from the plain loop, with its range
+- **Claude's thinking:** whether each framework sends it back between steps
+- **Loading time:** how long each framework takes to load in a new Python process, measured before the first real run
+- **Cost per month:** an estimate for the number of runs you enter, and how many of them would fail
 
 To redraw the charts above from your own run:
 
@@ -172,6 +199,8 @@ running both at the same moment on the same questions.
 | `tool_pack.py`, `check_pack.py`, `packs/` | Your own tools and questions, the free check, and an example |
 | `make_charts.py`, `docs/` | The charts in this README, and the guide to custom tools |
 | `tests/` | Run with `python -m unittest discover -s tests`. No API calls |
+| `requirements*.txt` | Exact versions, so results can be repeated. `requirements-dev.txt` has the code checks |
+| `.github/workflows/tests.yml` | Runs the tests and code checks on GitHub after every push |
 
 ## Next
 

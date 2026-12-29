@@ -98,10 +98,11 @@ class ServerCase(unittest.TestCase):
                       mock.patch.object(request_diff, "UPSTREAM", f"http://127.0.0.1:{api.server_port}"),
                       mock.patch.object(request_diff, "PAGE_KEY", None), mock.patch.object(request_diff, "_http", None),
                       mock.patch.object(request_diff, "_signed_in", return_value=False),
+                      mock.patch.object(request_diff, "startup_times", return_value={}),
                       mock.patch.dict(request_diff.EXPERIMENTS, clear=True)):
             patch.start()
             self.addCleanup(patch.stop)
-        self.web = TestClient(request_diff.app, base_url="http://127.0.0.1")
+        self.web = TestClient(request_diff.app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
 
     def serve(self):
         """Really listen on a port, so the frameworks can reach the proxy."""
@@ -334,6 +335,10 @@ class PageLogicTests(unittest.TestCase):
         self.assertEqual(got["plain"], {"cost": 800, "costDiff": 0, "hours": 1000, "hoursDiff": 0})
         self.assertEqual(got["crewai"], {"cost": 500, "costDiff": -300, "hours": 2000, "hoursDiff": 1000})
         self.assertEqual(got["adk"], {"cost": None, "costDiff": None, "hours": None, "hoursDiff": None})
+
+    def test_failed_runs_per_month(self):
+        got = self.js("h.failedRuns({plain: {success_rate: 100}, adk: {success_rate: 20}, crewai: {success_rate: null}}, 1000)")
+        self.assertEqual(got, {"plain": 0, "adk": 800, "crewai": None})
 
     def test_run_counts_typed_by_people(self):
         self.assertEqual(self.js('["100,000", " 5000 ", "0", "-3", "abc", "", "1.5", "99999999999999"].map(h.parseRuns)'),

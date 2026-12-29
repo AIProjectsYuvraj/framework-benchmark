@@ -122,7 +122,9 @@
       <label>Model <select id="model"></select></label>
       <label>Runs per query <input id="repeats" type="number" min="1" max="10" value="3"></label>
       <label><input id="fake" type="checkbox"> Dry run (fake model, free)</label>
+      <label id="limit-label">Spending limit, US$ <input id="limit" type="number" min="0.01" max="1000" step="0.5" value="1"></label>
       <button id="start" class="primary">Start experiment</button>
+      <button id="stop" class="hidden">Stop</button>
       <span id="estimate" class="muted small"></span>
     </div>
     <div class="row" style="margin-top:10px">
@@ -206,6 +208,7 @@ async function init() {
   $("fake").checked = CONFIG.default_fake;
   ["model", "repeats", "fake"].forEach((id) => $(id).addEventListener("input", () => { updateEstimate(); renderAgents(); }));
   $("start").onclick = start;
+  $("stop").onclick = stop;
   $("load").onclick = () => $("history").value && loadExperiment($("history").value);
   updateEstimate();
   renderAgents();
@@ -217,6 +220,7 @@ async function init() {
 }
 
 function updateEstimate() {
+  $("limit-label").classList.toggle("hidden", $("fake").checked);
   const n = CONFIG.queries.length * (+$("repeats").value || 1) * 2;
   if ($("fake").checked) { $("estimate").textContent = `${n} runs · dry run, no cost`; return; }
   const est = CONFIG.estimate_per_run_usd[$("model").value] * n;
@@ -267,14 +271,28 @@ function renderFairness() {
 
 // ---------------------------------------------------------------- running
 async function start() {
+  const limit = +$("limit").value;
+  if (!$("fake").checked && !(limit > 0 && limit <= 1000)) return setStatus('<span class="bad">Enter a spending limit between $0.01 and $1,000.</span>');
   try {
-    const body = { model: $("model").value, repeats: +$("repeats").value, fake: $("fake").checked };
+    const body = { model: $("model").value, repeats: +$("repeats").value, fake: $("fake").checked, ...($("fake").checked ? {} : { max_usd: limit }) };
     const { id } = await api("/api/experiments", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     attach(id, body.model, body.repeats, body.fake);
   } catch (e) { setStatus(`<span class="bad">Could not start: ${esc(e.message)}</span>`); }
 }
 
+async function stop() {
+  $("stop").disabled = true; $("stop").textContent = "Stopping after this run…";
+  try { await api(`/api/experiments/${encodeURIComponent($("stop").dataset.id)}/stop`, { method: "POST" }); }
+  catch (e) { showStop(null); setStatus(`<span class="bad">Not stopped: ${esc(e.message)}</span>`); }
+}
+
+function showStop(id) {
+  $("stop").dataset.id = id || "";
+  $("stop").classList.toggle("hidden", !id); $("stop").disabled = false; $("stop").textContent = "Stop";
+}
+
 function attach(id, model, repeats, fake) {
+  showStop(id);
   EXP = { meta: { id, model, model_label: CONFIG.models[model]?.label || model, repeats: repeats || +$("repeats").value,
                   fake: !!fake, fairness: CONFIG.fairness, one_time: CONFIG.one_time, status: "running" },
           runs: [], summary: null };
@@ -290,7 +308,7 @@ function attach(id, model, repeats, fake) {
       renderAll();
     } else if (ev.type === "end") {
       source.close();
-      $("start").disabled = false;
+      $("start").disabled = false; showStop(null);
       loadExperiment(id).then(refreshHistory);
     }
   };
@@ -303,8 +321,9 @@ function attach(id, model, repeats, fake) {
 async function loadExperiment(id) {
   const d = await api(`/api/experiments/${encodeURIComponent(id)}`);
   EXP = { meta: d, runs: d.runs, summary: d.summary };
+  const why = d.stopped_because ? `: ${esc(d.stopped_because)}` : d.status === "interrupted" ? ": the server was closed during this run" : "";
   const err = d.error ? ` <span class="bad">Error: ${esc(d.error)}</span>` : "";
-  setStatus(`Showing <b>${esc(d.id)}</b> · ${esc(d.model_label)} · ${d.repeats} runs per query${d.fake ? " · dry run" : ""} · ${esc(d.status)} (${d.done}/${d.total}).${err}`);
+  setStatus(`Showing <b>${esc(d.id)}</b> · ${esc(d.model_label)} · ${d.repeats} runs per query${d.fake ? " · dry run" : ""} · ${esc(d.status)}${why} (${d.done}/${d.total}).${err}`);
   renderAgents(); renderFairness(); renderAll();
 }
 

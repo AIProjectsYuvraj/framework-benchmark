@@ -36,6 +36,7 @@
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; } @media (max-width: 900px) { .two { grid-template-columns: 1fr; } }
   label { display: inline-flex; gap: 6px; align-items: center; max-width: 100%; }
+  label > select { min-width: 0; }
   select, button { font: inherit; color: inherit; background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; max-width: 100%; }
   button { cursor: pointer; } button.primary { background: var(--text-primary); color: var(--surface-1); border-color: var(--text-primary); font-weight: 600; }
   button:disabled { opacity: .5; cursor: not-allowed; }
@@ -127,6 +128,7 @@
           <li><b>Six agents with one spec:</b> a hand-written loop, LangGraph with our own model calls, LangGraph with LangChain's, CrewAI, Google ADK and Microsoft Agent Framework. Each gets the same model, system prompt, turn limit and tools, written the way each framework's own docs show. Everything else is left at the framework's defaults, because the defaults are what people ship.</li>
           <li><b>A recording proxy</b> between every agent and the Anthropic API. It forwards each call unchanged and keeps the exact request: system prompt, messages, tool definitions, settings and headers. API keys are forwarded but never saved.</li>
           <li><b>The same tool code for everyone:</b> every framework's tools run the same Python functions, so tool results are identical.</li>
+          <li><b>One run at a time, in changing order:</b> each question starts with a different framework, so none is always first or last.</li>
           <li><b>Automatic answer checks</b> on every query: numbers, dates, text, and what the tools were asked to do.</li>
         </ul>
       </div>
@@ -135,7 +137,7 @@
         <ul class="small">
           <li><b>What was sent:</b> every request body and header, compared with the plain loop's for the same query.</li>
           <li><b>Tokens:</b> the API's own counts, including cached tokens (prompt tokens = fresh + cache read + cache write).</li>
-          <li><b>Where the time went:</b> wall time split into model time, extra API calls, tool time and framework time (setup before the first call, plus time between and after calls). Each framework's first run is shown separately, because it pays one-time start-up costs.</li>
+          <li><b>Where the time went:</b> wall time split into model time, extra API calls, tool time and framework time (setup before the first call, plus time between and after calls). Each framework's first run is left out of the latency figures. How long it takes to load is measured separately, in a new Python process.</li>
           <li><b>Tool errors:</b> what a tool returned and what the model was actually told.</li>
           <li><b>Correctness and cost</b> at list prices.</li>
         </ul>
@@ -159,7 +161,9 @@
         <option value="stress">Stress test (5 tasks that hit the defaults)</option></select></label>
       <label>Runs per query <input id="repeats" type="number" min="1" max="5" value="1" style="width:4em"></label>
       <label><input id="fake" type="checkbox"> Dry run (proxy answers itself with scripted tool calls, free)</label>
+      <label id="limit-label">Spending limit, US$ <input id="limit" type="number" min="0.01" max="1000" step="0.5" value="1" style="width:6em"></label>
       <button id="start" class="primary">Run</button>
+      <button id="stop" class="hidden">Stop</button>
       <label>Past runs <select id="history"><option value="">-</option></select></label>
       <button id="load">Load</button>
     </div>
@@ -202,7 +206,11 @@
     <p class="muted small" id="token-note"></p>
     <div class="scroll"><table id="results"></table></div>
     <p class="muted small" style="margin-top:8px"><b>p50</b>: half of the runs were faster than this. <b>p95</b>: 95% of the runs were faster than this, so it shows the slow cases.
-      Tokens and cost are averages over the runs that finished. Latency leaves out each framework's first run.</p>
+      Tokens and cost are averages over the runs that finished. Latency leaves out each framework's first run.
+      <b>Per 1,000 correct answers</b> also counts what crashed and wrong runs cost.</p>
+    <h3>Compared with the plain loop: real gap or chance?</h3>
+    <div class="scroll"><table id="versus"></table></div>
+    <p class="muted small" id="versus-note" style="margin-top:8px"></p>
   </section>
 
   <section class="card">
@@ -291,7 +299,7 @@ const signed = (v) => v == null ? "–" : `${v > 0 ? "+" : v < 0 ? "−" : "±"}
 const pct = (a, b) => b ? `${a >= b ? "+" : "−"}${Math.abs(100 * (a - b) / b).toFixed(0)}%` : "";
 const json = (v) => esc(JSON.stringify(v, null, 2));
 
-let CONFIG = null, DATA = null, timer = null, tab = null, flowTimer = null, flowAsked = 0;
+let CONFIG = null, DATA = null, timer = null, running = null, tab = null, flowTimer = null, flowAsked = 0;
 const FW = () => Object.keys(DATA?.frameworks || CONFIG.frameworks);  // older results have fewer frameworks
 const LABEL = (fw) => (DATA?.frameworks || CONFIG.frameworks)[fw]?.label || CONFIG.frameworks[fw]?.label || fw;
 const A = () => DATA?.analysis;
@@ -321,6 +329,9 @@ async function init() {
   $("fake").checked = CONFIG.default_fake;
   if (CONFIG.pack) { $("suite").add(new Option(`Your pack: ${CONFIG.pack} (${CONFIG.suites.custom.length} tasks)`, "custom")); $("suite").value = "custom"; }
   $("start").onclick = start;
+  $("stop").onclick = stop;
+  $("fake").onchange = () => $("limit-label").classList.toggle("hidden", $("fake").checked);
+  $("fake").onchange();
   $("suite").onchange = () => { if (!DATA || DATA.status !== "running") { DATA = null; render(); } setupLabels(); };
   $("repeats").oninput = setupLabels;
   $("load").onclick = () => $("history").value && load($("history").value);
@@ -400,16 +411,30 @@ async function refreshHistory() {
 }
 
 async function start() {
+  const limit = Number($("limit").value);
+  if (!$("fake").checked && !(limit > 0 && limit <= 1000)) return setStatus('<span class="bad">Enter a spending limit between $0.01 and $1,000.</span>');
   try {
     const { id } = await api("/api/diff", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: $("model").value, fake: $("fake").checked, suite: $("suite").value,
-        repeats: Math.min(5, Math.max(1, Number($("repeats").value) || 1)) }) });
+        repeats: Math.min(5, Math.max(1, Number($("repeats").value) || 1)), ...($("fake").checked ? {} : { max_usd: limit }) }) });
     poll(id);
   } catch (e) { setStatus(`<span class="bad">Could not start: ${esc(e.message)}</span>`); }
 }
 
+async function stop() {
+  $("stop").disabled = true; $("stop").textContent = "Stopping after this run…";
+  try { await api(`/api/diff/${encodeURIComponent(running)}/stop`, { method: "POST" }); }
+  catch (e) { showStop(null); setStatus(`<span class="bad">Not stopped: ${esc(e.message)}</span>`); }
+}
+
+function showStop(id) {
+  running = id;
+  $("stop").classList.toggle("hidden", !id); $("stop").disabled = false; $("stop").textContent = "Stop";
+}
+
 function poll(id) {
   clearTimeout(timer);
+  showStop(id);
   $("flow-follow").checked = true;
   let first = true;
   $("start").disabled = true;
@@ -418,9 +443,9 @@ function poll(id) {
     render();
     if (first) { first = false; loadFlow(); }
     if (DATA.status === "running") {
-      setStatus(`Running <b>${esc(DATA.id)}</b>: ${DATA.done} / ${DATA.total} runs done${DATA.current ? ` · now: ${esc(DATA.current)}` : ""}…`);
+      setStatus(`Running <b>${esc(DATA.id)}</b>: ${DATA.done} / ${DATA.total} runs done${DATA.current ? ` · now: ${esc(DATA.current)}` : ""}${DATA.max_usd ? ` · ${usd2(DATA.spent_usd)} spent of the ${usd2(DATA.max_usd)} limit` : ""}…`);
       timer = setTimeout(tick, 2000);
-    } else { $("start").disabled = false; describe(); refreshHistory(); }
+    } else { $("start").disabled = false; showStop(null); describe(); refreshHistory(); }
   };
   tick();
 }
@@ -436,7 +461,8 @@ function describe() {
   const err = DATA.error ? ` <span class="bad">Error: ${esc(DATA.error)}</span>` : "";
   if (CONFIG.suites[DATA.suite || "standard"]) $("suite").value = DATA.suite || "standard";
   $("repeats").value = DATA.repeats || 1; setupLabels();
-  setStatus(`Showing <b>${esc(DATA.id)}</b> · ${esc(DATA.model_label)}${DATA.fake ? ' · <span class="warn">dry run</span>' : ""} · ${esc(DATA.status)} (${DATA.done}/${DATA.total}).${err}`);
+  const why = DATA.stopped_because ? `: ${esc(DATA.stopped_because)}` : DATA.status === "interrupted" ? ": the server was closed during this run" : "";
+  setStatus(`Showing <b>${esc(DATA.id)}</b> · ${esc(DATA.model_label)}${DATA.fake ? ' · <span class="warn">dry run</span>' : ""} · ${esc(DATA.status)}${why} (${DATA.done}/${DATA.total}).${err}`);
 }
 
 function render() {
@@ -508,15 +534,15 @@ function renderMonthly() {
   const m = A()?.metrics, runs = parseRuns($("monthly-runs").value);
   if (!m || !A().rows.length) { $("monthly").innerHTML = '<tr><td class="muted">No results yet.</td></tr>'; $("monthly-note").textContent = ""; return; }
   if (!runs) { $("monthly").innerHTML = '<tr><td class="bad">Enter a whole number, for example 100,000.</td></tr>'; $("monthly-note").textContent = ""; return; }
-  const est = monthly(m, runs), dollars = (v) => v == null ? "–" : `$${Math.abs(v).toLocaleString(undefined, Math.abs(v) >= 100 ? { maximumFractionDigits: 0 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const failed = failedRuns(m, runs), est = monthly(m, runs), dollars = (v) => v == null ? "–" : `$${Math.abs(v).toLocaleString(undefined, Math.abs(v) >= 100 ? { maximumFractionDigits: 0 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const hours = (v) => v == null ? "–" : `${num(Math.abs(v), Math.abs(v) < 10 ? 1 : 0)} h`;
   const gap = (v, show, less, more) => v == null ? "–" : show(v) === show(0) ? "same" : `${show(v)} ${v < 0 ? less : more}`;
-  $("monthly").innerHTML = '<tr><th>Framework</th><th class="num">Cost per month</th><th class="num">Compared with the plain loop</th><th class="num">Total time spent on runs</th><th class="num">Compared with the plain loop</th></tr>'
+  $("monthly").innerHTML = '<tr><th>Framework</th><th class="num">Cost per month</th><th class="num">Compared with the plain loop</th><th class="num">Total time spent on runs</th><th class="num">Compared with the plain loop</th><th class="num">Runs that would fail</th></tr>'
     + FW().filter((fw) => m[fw]?.runs).map((fw) => { const e = est[fw], base = fw === "plain";
       return `<tr><td>${esc(LABEL(fw))}</td><td class="num"><b>${dollars(e.cost)}</b></td><td class="num">${base ? "" : gap(e.costDiff, dollars, "less", "more")}</td>
-        <td class="num">${hours(e.hours)}</td><td class="num">${base ? "" : gap(e.hoursDiff, hours, "less", "more")}</td></tr>`; }).join("");
+        <td class="num">${hours(e.hours)}</td><td class="num">${base ? "" : gap(e.hoursDiff, hours, "less", "more")}</td><td class="num">${failed[fw] ? `<span class="bad">${num(failed[fw])}</span>` : num(failed[fw])}</td></tr>`; }).join("");
   $("monthly-note").innerHTML = (DATA.fake ? '<span class="warn">Dry run: these amounts are not real.</span> ' : "")
-    + `An estimate: the average cost and time of this run's questions on ${esc(DATA.model_label)}, multiplied by ${num(runs)}. Your own questions will differ. It covers Claude API costs only, at list prices.`
+    + `An estimate: the average cost and time of this run's questions on ${esc(DATA.model_label)}, multiplied by ${num(runs)}. Your own questions will differ. It covers Claude API costs only, at list prices. Runs that would fail: crashed or wrong answers, at this run's success rate.`
     + (FW().some((fw) => m[fw]?.errors) ? ' <span class="warn">Some runs crashed; the averages cover only the runs that finished.</span>' : "");
 }
 // ---------------------------------------------------------------- summary
@@ -529,7 +555,8 @@ function cacheReason(fw, m) {
   const x = m[fw], c = x.cost_per_1k, p = model();
   if (!c || !p) return "";
   return `<b>${esc(LABEL(fw))}</b> turns on prompt caching by itself. ${x.cache_share}% of its input tokens were cached, and reading a cached token costs ${Math.round(100 * p.cache_read / p.input)}% of the normal price. `
-    + `Without caching, the same tokens would cost ${usd2(c.without_cache)} instead of ${usd2(c.total)}.`;
+    + `Without caching, the same tokens would cost ${usd2(c.without_cache)} instead of ${usd2(c.total)}.`
+    + (c.fresh_cache > c.total + 0.005 ? ` These runs followed each other closely, so most found text already saved by an earlier run. Without that, 1,000 runs would cost ${usd2(c.fresh_cache)}.` : "");
 }
 
 const changed = (a) => a && (a.param_diff.length || a.tool_diff.length || a.system_segments.some(([o]) => o !== "same")
@@ -570,13 +597,21 @@ function renderSummary() {
   const bySpeed = [...fws].filter((fw) => m[fw].median_wall_ms != null).sort((a, b) => m[a].median_wall_ms - m[b].median_wall_ms);
   if (bySpeed.length) rows.push(["Latency (p50)", bySpeed.map((fw) => `<b>${esc(LABEL(fw))}</b> ${ms(m[fw].median_wall_ms)}`).join(" · ")
     + `. ${latencyReason(m, fws)}`]);
-  // cold start
-  const coldFws = fws.filter((fw) => m[fw].cold_framework_ms != null && m[fw].breakdown?.framework_ms != null);
-  const startup = coldFws.filter((fw) => m[fw].cold_framework_ms > 3 * Math.max(m[fw].breakdown.framework_ms, 20));
-  rows.push(["First run (start-up)", startup.length
-    ? startup.map((fw) => `<b>${esc(LABEL(fw))}</b> ${ms(m[fw].cold_framework_ms)} on its first run vs ${ms(m[fw].breakdown.framework_ms)} later`).join(" · ")
-      + ". Paid once per server process (imports, client set-up)."
-    : "No start-up cost visible: the frameworks were already loaded by an earlier run in this server process (for example a dry run). To measure start-up, restart the server and make the real run the first one."]);
+  // which gaps are more than chance
+  const tested = others.filter((fw) => m[fw].vs_plain);
+  if (tested.length) rows.push(["Real gap or chance", tested.map((fw) => { const v = m[fw].vs_plain;
+    const says = (g, show, less, more) => g.clear ? `<b>${show(Math.abs(g.diff))} ${g.diff < 0 ? less : more}</b>` : null;
+    const real = [says(v.wall_ms, ms, "faster", "slower"), says(v.cost_usd, (x) => usd2(1000 * x), "cheaper per 1,000 runs", "more expensive per 1,000 runs")].filter(Boolean);
+    return `<b>${esc(LABEL(fw))}</b> ${real.length ? real.join(", ") : "no clear gap in time or cost"}`; }).join("; ") + ". Compared with the plain loop on the same questions."]);
+  // thinking
+  const thinks = fws.filter((fw) => m[fw].thinking_received || m[fw].thinking_sent_back);
+  if (thinks.length) { const shown = fws.filter((fw) => m[fw].thinking_received !== 0), drops = shown.filter((fw) => !m[fw].thinking_sent_back);
+    rows.push(["Claude's thinking", (drops.length ? `<span class="bad">${esc(drops.map(LABEL).join(", "))} drop${drops.length === 1 ? "s" : ""} Claude's thinking between steps</span>, although the API asks for it to be sent back. ` : `${shown.length === fws.length ? "Every framework" : esc(shown.map(LABEL).join(", "))} sent Claude's thinking back between steps, as the API asks. `)
+      + "Thinking blocks sent back: " + shown.map((fw) => `<b>${esc(LABEL(fw))}</b> ${num(m[fw].thinking_sent_back)}${m[fw].thinking_received != null ? ` of ${num(m[fw].thinking_received)}` : ""}`).join(" · ") + "."]); }
+  // start-up
+  const load = DATA.startup_ms || {}, loaded = fws.filter((fw) => load[fw] != null).sort((a, b) => load[a] - load[b]);
+  rows.push(["Loading time", loaded.length ? loaded.map((fw) => `<b>${esc(LABEL(fw))}</b> ${ms(load[fw])}`).join(" · ") + ". Paid once, each time your program starts. Measured in a new Python process."
+    : "Not measured in dry runs and older results."]);
   // cost
   const cached = fws.filter((fw) => m[fw].cache_share > 0);
   rows.push(["Cost per 1,000 runs", fws.map((fw) => `<b>${esc(LABEL(fw))}</b> ${per1k(m[fw])}`).join(" · ") + "." + cached.map((fw) => " " + cacheReason(fw, m)).join("")]);
@@ -604,6 +639,8 @@ function renderSummary() {
   if (DATA.status === "running") caveats.push(`Partial results: ${DATA.done} of ${DATA.total} runs.`);
   const crashed = fws.filter((fw) => m[fw].errors);
   if (crashed.length) caveats.push(`${crashed.map(LABEL).join(", ")} crashed on some runs; their time, token and cost figures cover only the runs that finished, so they are not comparable with the others.`);
+  if (DATA.status === "stopped") caveats.push(`Stopped early (${DATA.stopped_because}): ${DATA.done} of ${DATA.total} runs.`);
+  if (DATA.status === "interrupted") caveats.push(`The server was closed during this run: ${DATA.done} of ${DATA.total} runs were saved.`);
   if (DATA.rescored_at) caveats.push(`Answers were re-checked on ${DATA.rescored_at} with updated checks (no new API calls).`);
   if (DATA.fake) caveats.push("Dry run: the proxy answered with scripted replies, so correctness, timing and token counts are not real. The requests themselves are real: that is what each framework builds.");
   caveats.push(REPEATS() > 1
@@ -625,7 +662,8 @@ function stressRows(an, fws) {
   const pq = an.per_query, m = an.metrics, out = [];
   const cell = (q, fw) => q[fw];
   const long = pq.filter((q) => q.query_id === 101 || q.query_id === 102);
-  if (long.length) out.push(["Long answers (Q101–102)", fws.map((fw) => {
+  const wrote = fws.filter((fw) => long.some((q) => cell(q, fw)));
+  if (wrote.length) out.push(["Long answers (Q101–102)", wrote.map((fw) => {
     const xs = long.map((q) => cell(q, fw)).filter(Boolean);
     const n = xs.reduce((s, x) => s + x.runs, 0), cut = xs.reduce((s, x) => s + x.truncated, 0);
     const words = xs.map((x) => x.answer_words).filter((v) => v != null);
@@ -634,7 +672,8 @@ function stressRows(an, fws) {
       + `${mt != null ? `, sends max_tokens ${num(mt)}` : ""}${words.length ? `, about ${num(Math.round(words.reduce((a, b) => a + b, 0) / words.length))} words` : ""}`;
   }).join("<br>")]);
   const failing = pq.filter((q) => q.query_id >= 103);
-  if (failing.length) out.push(["Tool raises an exception (Q103–105)", fws.map((fw) => {
+  const tried = fws.filter((fw) => failing.some((q) => cell(q, fw)));
+  if (tried.length) out.push(["Tool raises an exception (Q103–105)", tried.map((fw) => {
     const xs = failing.map((q) => [q.query_id, cell(q, fw)]).filter(([, x]) => x);
     const n = xs.reduce((s, [, x]) => s + x.runs, 0), ok = xs.reduce((s, [, x]) => s + x.correct, 0), crash = xs.reduce((s, [, x]) => s + x.crashed, 0);
     const detail = xs.map(([id, x]) => `Q${id} ${x.correct}/${x.runs}`).join(", ");
@@ -662,7 +701,7 @@ function latencyReason(m, fws) {
   }
   const extraCalls = fws.filter((fw) => m.plain.avg_llm_calls != null && m[fw].avg_llm_calls - m.plain.avg_llm_calls >= 0.3);
   if (extraCalls.length) parts.push(`${extraCalls.map(LABEL).join(" and ")} make${extraCalls.length === 1 ? "s" : ""} more model calls per run`);
-  const rest = modelBound.length ? ` For ${modelBound.join(", ")}, the model is 90% or more of run time, so their gaps come from the model's answers, not the framework.` : "";
+  const rest = modelBound.length ? ` For ${modelBound.join(", ")}, the model is 90% or more of run time, so most of any gap between them is model time, not framework code.` : "";
   return esc((parts.length ? parts.join("; ") + "." : "") + rest);
 }
 
@@ -699,10 +738,21 @@ function renderResults(m) {
   const cols = [["Success rate", (x) => x.success_rate == null ? "–" : `${x.success_rate}%${x.errors ? ` <span class="bad">(${x.errors} crashed)</span>` : ""}`],
     ["Latency p50", (x) => ms(x.median_wall_ms)], ["Latency p95", (x) => ms(x.p95_wall_ms)],
     ["Input tokens", (x) => num(x.avg_prompt_tokens)], ["Cached input", (x) => x.cost_per_1k ? `${num(x.cache_share)}%` : "–"],
-    ["Output tokens", (x) => num(x.avg_output_tokens)], ["Cost per 1,000 runs", (x) => `<b>${per1k(x)}</b>`]];
+    ["Output tokens", (x) => num(x.avg_output_tokens)], ["Cost per 1,000 runs", (x) => `<b>${per1k(x)}</b>`],
+    ["Per 1,000 correct answers", (x) => usd2(x.cost_per_1k_correct)]];
   $("results").innerHTML = `<tr><th>Framework</th>${cols.map(([h]) => `<th class="num">${h}</th>`).join("")}</tr>` +
     FW().map((fw) => `<tr><td>${esc(LABEL(fw))}</td>${cols.map(([, f]) => `<td class="num">${f(m[fw])}</td>`).join("")}</tr>`).join("")
     + (few ? `<tr><td colspan="${cols.length + 1}" class="muted small">p95 needs at least 20 finished runs per framework after the first one.</td></tr>` : "");
+}
+
+function renderVersus(m) {
+  const fws = FW().filter((fw) => m[fw].vs_plain);
+  $("versus-note").textContent = fws.length ? "The range is where the true average gap probably lies (95%), judged from how much the gap differs from question to question. “Clear” means the whole range is on one side of zero. It says nothing about other models or other kinds of questions." : "";
+  if (!fws.length) { $("versus").innerHTML = '<tr><td class="muted">Needs at least 10 questions finished by the plain loop and another framework.' + (DATA.status === "running" ? " Calculated when the run ends." : "") + '</td></tr>'; return; }
+  const cells = (g, show) => { const s = (v) => `${v < 0 ? "−" : "+"}${show(Math.abs(v))}`;
+    return `<td class="num"><b>${s(g.diff)}</b></td><td class="num">${s(g.low)} to ${s(g.high)}</td><td>${g.clear ? "clear" : '<span class="muted">could be chance</span>'}</td>`; };
+  $("versus").innerHTML = '<tr><th>Framework</th><th class="num">Time per run</th><th class="num">Range</th><th></th><th class="num">Cost per 1,000 runs</th><th class="num">Range</th><th></th></tr>'
+    + fws.map((fw) => `<tr><td>${esc(LABEL(fw))}</td>${cells(m[fw].vs_plain.wall_ms, ms)}${cells(m[fw].vs_plain.cost_usd, (v) => usd2(1000 * v))}</tr>`).join("");
 }
 
 function renderCost(m) {
@@ -720,10 +770,10 @@ function renderTokens() {
   const m = A()?.metrics;
   if (!m || !A().rows.length) {
     $("results").innerHTML = '<tr><td class="muted">No results yet.</td></tr>'; $("cost").innerHTML = '<p class="muted">No results yet.</p>';
-    for (const id of ["bars", "overview", "token-note", "cost-note"]) $(id).innerHTML = "";
+    for (const id of ["bars", "overview", "token-note", "cost-note", "versus", "versus-note"]) $(id).innerHTML = "";
     return;
   }
-  renderResults(m); renderCost(m);
+  renderResults(m); renderVersus(m); renderCost(m);
   $("token-note").innerHTML = DATA.fake ? '<span class="warn">Dry run: token counts are estimates (request size ÷ 4), not real counts.</span>'
     : `${esc(DATA.model_label)}, ${QS().length} questions, ${REPEATS()} run${REPEATS() > 1 ? "s" : ""} each. Token counts come from the API.`;
   const max = Math.max(1, ...FW().map((fw) => m[fw].avg_first_call_prompt_tokens || 0));
@@ -779,20 +829,19 @@ function renderLatency() {
   }).join("");
   bindTips($("stack"));
   $("latency").innerHTML = `<tr><th>Framework</th><th class="num">p50</th><th class="num">p95</th><th class="num">Fastest–slowest</th><th class="num">Model</th><th class="num">Extra API calls</th>
-    <th class="num">Tools</th><th class="num">Framework total</th><th class="num">…setup</th><th class="num">…between calls</th><th class="num">Framework share</th><th class="num">First run</th></tr>` +
+    <th class="num">Tools</th><th class="num">Framework total</th><th class="num">…setup</th><th class="num">…between calls</th><th class="num">Framework share</th><th class="num">Loading time</th></tr>` +
     FW().map((fw) => { const x = m[fw], b = x.breakdown; const t = total(fw);
       return `<tr><td>${esc(LABEL(fw))}</td><td class="num">${ms(x.median_wall_ms)}</td><td class="num">${ms(x.p95_wall_ms)}</td><td class="num">${ms(x.min_wall_ms)}–${ms(x.max_wall_ms)}</td>
         <td class="num">${ms(b.llm_ms)}</td><td class="num">${ms(b.other_api_ms)}</td><td class="num">${ms(b.tool_ms)}</td><td class="num">${ms(b.framework_ms)}</td>
         <td class="num">${ms(b.setup_ms)}</td><td class="num">${ms(b.between_ms)}</td><td class="num">${t ? (100 * (b.framework_ms || 0) / t).toFixed(1) + "%" : "–"}</td>
-        <td class="num" title="Q${x.cold_query_id}: ${ms(x.cold_wall_ms)} in total">${ms(x.cold_framework_ms)} framework</td></tr>`; }).join("");
+        <td class="num">${ms(DATA.startup_ms?.[fw])}</td></tr>`; }).join("");
   const notes = [];
   for (const fw of fws) {
     const x = m[fw], b = x.breakdown, t = total(fw);
     const bits = [`model ${(100 * (b.llm_ms || 0) / t).toFixed(0)}% across ${num(x.avg_llm_calls, 1)} calls`];
     if (b.other_api_ms) bits.push(`extra API calls ${ms(b.other_api_ms)} (${x.other_paths.map(esc).join(", ")})`);
     bits.push(`own code ${ms(b.framework_ms)}`);
-    if (x.cold_framework_ms != null && b.framework_ms != null && x.cold_framework_ms > 3 * (b.framework_ms || 1))
-      bits.push(`first run ${ms(x.cold_framework_ms)} of start-up (imports and set-up, paid once)`);
+    if (DATA.startup_ms?.[fw] != null) bits.push(`${ms(DATA.startup_ms[fw])} to load, once per program start`);
     notes.push(`<li><b>${esc(LABEL(fw))}</b>: ${bits.join("; ")}.</li>`);
   }
   notes.push('<li class="muted">Model time grows with the number of model calls and the length of the answer, and it varies from call to call, so one run per query shows the direction, not a precise gap.</li>');
@@ -849,6 +898,11 @@ function renderAdds() {
       ${eh.examples.map((e) => `<tr><td>Q${e.query_id}</td><td><code>${esc(e.tool)}</code></td><td><code>${esc(e.tool_output)}</code></td>
         <td><code>${esc(e.model_saw ?? "(not found)")}</code></td><td>${e.flagged ? "yes" : "no"}</td></tr>`).join("")}</table></div>`
       : '<p class="muted small">No tool errors in this run (or this result file predates tool tracing).</p>'}
+
+    <h3>Claude's thinking between steps</h3>
+    <p class="small">${!m.thinking_received && !m.thinking_sent_back ? (m.thinking_received == null && base && A().metrics.plain.thinking_sent_back ? '<span class="bad">Not sent back</span>, although the plain loop sent it back.' : '<span class="muted">Claude did not think between steps in these runs.</span>')
+      : m.thinking_sent_back ? `Sent back, as the API asks: ${num(m.thinking_sent_back)}${m.thinking_received != null ? ` of ${num(m.thinking_received)}` : ""} thinking blocks.`
+      : `<span class="bad">Dropped.</span> None of the ${num(m.thinking_received)} thinking blocks were sent back with the tool results.`}</p>
 
     <h3>Headers</h3>
     ${a.header_diff.length ? `<div class="scroll"><table><tr><th>Header</th><th>Plain loop</th><th>${esc(LABEL(tab))}</th></tr>

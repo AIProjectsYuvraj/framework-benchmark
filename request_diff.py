@@ -36,22 +36,26 @@ import importlib.metadata
 import importlib.util
 import io
 import json
+import platform
+import random
 import re
 import shutil
 import statistics
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import anthropic
 import httpx
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -59,7 +63,21 @@ from pydantic import BaseModel, Field
 import langgraph_agent
 import simple_agent
 import tool_pack
-from benchmark import FAKE_SCRIPTS, FIXTURES, MODELS, QUERIES, RESULTS_DIR, _pct, cost_usd, evaluate, fill
+from benchmark import (
+    FAKE_SCRIPTS,
+    FIXTURES,
+    MODELS,
+    QUERIES,
+    RESULTS_DIR,
+    _pct,
+    cost_usd,
+    evaluate,
+    fill,
+    local_only,
+    mark_interrupted,
+    stop_reason,
+    write_safely,
+)
 from tool_pack import Toolkit
 
 HERE = Path(__file__).parent
@@ -126,6 +144,37 @@ def _version(package: str) -> str | None:
         return None
 
 
+# What a program has to load before it can use each framework, exactly as the runners below do.
+STARTUP = {
+    "plain": "import anthropic",
+    "langgraph": "import anthropic; from langgraph.graph import StateGraph",
+    "langchain": "from langchain.agents import create_agent; from langchain_anthropic import ChatAnthropic",
+    "crewai": "import anthropic; from crewai import LLM, Agent, Crew, Task; from crewai.tools import tool",
+    "adk": "import anthropic; from google.adk.agents import LlmAgent; from google.adk.models.anthropic_llm import AnthropicLlm; "
+           "from google.adk.runners import InMemoryRunner",
+    "agent_framework": "import anthropic; from agent_framework import Agent; from agent_framework.anthropic import AnthropicClient",
+}
+_startup: dict[str, float | None] = {}
+
+
+def _startup_ms(fw: str) -> float | None:
+    """Loading time in a new Python process, so that nothing is loaded already."""
+    code = f"import time; t = time.perf_counter(); {STARTUP[fw]}; print((time.perf_counter() - t) * 1000)"
+    try:
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=True)
+        return round(float(done.stdout.strip().splitlines()[-1]), 1)
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
+def startup_times() -> dict[str, float | None]:
+    """Measured once per server, one framework at a time. The faster of two rounds, as other programs can only slow it down."""
+    if not _startup:
+        rounds = [{fw: _startup_ms(fw) for fw in FRAMEWORKS} for _ in range(2)]
+        _startup.update({fw: min((ms for r in rounds if (ms := r[fw]) is not None), default=None) for fw in FRAMEWORKS})
+    return dict(_startup)
+
+
 # ===================================================================== the same 6 tools, as Python functions
 # Frameworks build tool definitions from a function's name, type hints and docstring. Each function
 # runs the exact same code as the plain agent (simple_agent.run_tool) and records the call.
@@ -138,9 +187,11 @@ def make_tools(notes_dir: Path, trace: list[dict[str, Any]], raise_errors: bool 
 
     def call(tool: str, /, **args: Any) -> str:  # positional-only, so a tool argument called `name` can't clash
         t0, started = time.time(), time.perf_counter()
-        record = lambda output, is_error: trace.append({  # noqa: E731
-            "type": "tool_call", "name": tool, "args": args, "is_error": is_error, "raised": raise_errors and is_error,
-            "t0": t0, "duration_ms": round((time.perf_counter() - started) * 1000, 3), "output": output[:500]})
+
+        def record(output: str, is_error: bool) -> None:
+            trace.append({"type": "tool_call", "name": tool, "args": args, "is_error": is_error, "raised": raise_errors and is_error,
+                          "t0": t0, "duration_ms": round((time.perf_counter() - started) * 1000, 3), "output": output[:500]})
+
         if not raise_errors:
             output, is_error = simple_agent.run_tool(tool, args, notes_dir)
             record(output, is_error)
@@ -210,13 +261,13 @@ BUILT_IN = Toolkit(SYSTEM_PROMPT, simple_agent.TOOLS, make_tools, simple_agent.r
 def run_plain(task: str, model: str, base_url: str, api_key: str | None, notes_dir: Path, trace: list, raise_errors: bool, kit: Toolkit) -> str:
     client = anthropic.Anthropic(base_url=base_url, api_key=api_key)
     return simple_agent.run_agent(task, model=model, client=client, trace=trace, notes_dir=notes_dir,
-                                  tools=kit.definitions, run=kit.run, system=kit.system_prompt)
+                                  tools=kit.definitions, run=kit.run, system=kit.system_prompt, fallback=False)
 
 
 def run_langgraph(task: str, model: str, base_url: str, api_key: str | None, notes_dir: Path, trace: list, raise_errors: bool, kit: Toolkit) -> str:
     client = anthropic.Anthropic(base_url=base_url, api_key=api_key)
     return langgraph_agent.run_agent(task, model=model, client=client, trace=trace, notes_dir=notes_dir,
-                                     tools=kit.definitions, run=kit.run, system=kit.system_prompt)
+                                     tools=kit.definitions, run=kit.run, system=kit.system_prompt, fallback=False)
 
 
 def run_langchain(task: str, model: str, base_url: str, api_key: str | None, notes_dir: Path, trace: list, raise_errors: bool, kit: Toolkit) -> str:
@@ -247,10 +298,11 @@ def run_adk(task: str, model: str, base_url: str, api_key: str | None, notes_dir
     from google.adk.runners import InMemoryRunner
     from google.genai import types
 
+    tools: list[Any] = [*kit.functions(notes_dir, trace, raise_errors)]
+
     async def go() -> str:
         llm = AnthropicLlm(model=model, client=anthropic.AsyncAnthropic(base_url=base_url, api_key=api_key))
-        agent = LlmAgent(name="assistant", model=llm, instruction=kit.system_prompt,
-                         tools=kit.functions(notes_dir, trace, raise_errors))
+        agent = LlmAgent(name="assistant", model=llm, instruction=kit.system_prompt, tools=tools)
         runner = InMemoryRunner(agent=agent, app_name="request_diff")
         session = await runner.session_service.create_session(app_name="request_diff", user_id="user")
         message = types.Content(role="user", parts=[types.Part(text=task)])
@@ -308,10 +360,14 @@ def _tls_verify() -> Any:
         return True
 
 
+THINKING = ("thinking", "redacted_thinking")
+
+
 def _parse_response(data: bytes, content_type: str, status: int) -> dict[str, Any]:
     """Usage, stop reason and requested tools from a JSON or streamed (SSE) Messages response."""
     out: dict[str, Any] = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
-                           "stop_reason": None, "served_by": None, "tool_requests": [], "streamed": False, "error": None}
+                           "stop_reason": None, "served_by": None, "tool_requests": [], "thinking_blocks": 0,
+                           "streamed": False, "error": None}
     text = data.decode("utf-8", errors="replace")
     if status >= 400:
         out["error"] = text[:800]
@@ -339,6 +395,8 @@ def _parse_response(data: bytes, content_type: str, status: int) -> dict[str, An
                 take_usage(msg.get("usage", {}))
             elif ev.get("type") == "content_block_start" and ev.get("content_block", {}).get("type") == "tool_use":
                 out["tool_requests"].append(ev["content_block"].get("name"))
+            elif ev.get("type") == "content_block_start" and ev.get("content_block", {}).get("type") in THINKING:
+                out["thinking_blocks"] += 1
             elif ev.get("type") == "message_delta":
                 out["stop_reason"] = ev.get("delta", {}).get("stop_reason") or out["stop_reason"]
                 take_usage(ev.get("usage", {}))
@@ -351,6 +409,7 @@ def _parse_response(data: bytes, content_type: str, status: int) -> dict[str, An
         out["served_by"] = msg.get("model")
         out["stop_reason"] = msg.get("stop_reason")
         take_usage(msg.get("usage") or {})
+        out["thinking_blocks"] = sum(isinstance(b, dict) and b.get("type") in THINKING for b in msg.get("content") or [])
         out["tool_requests"] = [b.get("name") for b in msg.get("content") or [] if isinstance(b, dict) and b.get("type") == "tool_use"]
     return out
 
@@ -372,7 +431,9 @@ def _fake_message(body: dict[str, Any]) -> dict[str, Any]:
     calls = [(n, {k: fill(v) for k, v in a.items()}) for n, a in steps[step]] if step < len(steps) else []
     calls = [(n, a) for n, a in calls if n in names]
     if calls:
-        content = [{"type": "tool_use", "id": f"toolu_fake{uuid.uuid4().hex[:12]}", "name": n, "input": a} for n, a in calls]
+        # Claude often thinks before it calls a tool. This shows which frameworks send that thinking back, as the API asks.
+        content = [{"type": "thinking", "thinking": "", "signature": "fake"},
+                   *({"type": "tool_use", "id": f"toolu_fake{uuid.uuid4().hex[:12]}", "name": n, "input": a} for n, a in calls)]
         stop = "tool_use"
     else:
         text, stop, out_tokens = fill(final), "end_turn", 20
@@ -394,12 +455,15 @@ def _fake_sse(msg: dict[str, Any]) -> bytes:
     def ev(kind: str, data: dict[str, Any]) -> str:
         return f"event: {kind}\ndata: {json.dumps({'type': kind, **data})}\n\n"
 
-    start = {**msg, "content": [], "stop_reason": None, "usage": {**msg["usage"], "output_tokens": 1}}
+    start: dict[str, Any] = {**msg, "content": [], "stop_reason": None, "usage": {**msg["usage"], "output_tokens": 1}}
     parts = [ev("message_start", {"message": start})]
     for i, block in enumerate(msg["content"]):
         if block["type"] == "text":
             parts.append(ev("content_block_start", {"index": i, "content_block": {"type": "text", "text": ""}}))
             parts.append(ev("content_block_delta", {"index": i, "delta": {"type": "text_delta", "text": block["text"]}}))
+        elif block["type"] == "thinking":
+            parts.append(ev("content_block_start", {"index": i, "content_block": {**block, "signature": ""}}))
+            parts.append(ev("content_block_delta", {"index": i, "delta": {"type": "signature_delta", "signature": block["signature"]}}))
         else:
             parts.append(ev("content_block_start", {"index": i, "content_block": {**block, "input": {}}}))
             parts.append(ev("content_block_delta", {"index": i, "delta": {"type": "input_json_delta",
@@ -417,6 +481,8 @@ app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
 @app.api_route("/proxy/{run_id}/{path:path}", methods=["GET", "POST"])
 async def proxy(run_id: str, path: str, request: Request) -> Response:
+    if run_id not in CAPTURES:  # only for runs this program started
+        raise HTTPException(404, "unknown run")
     raw = await request.body()
     try:
         body: Any = json.loads(raw) if raw else None
@@ -427,7 +493,7 @@ async def proxy(run_id: str, path: str, request: Request) -> Response:
         "headers": {k: v for k, v in request.headers.items() if k.lower() not in HOP_HEADERS | SECRET_HEADERS},
         "body": body, "status": None, "latency_ms": None, "t0": time.time(), "t1": None,
     }
-    CAPTURES.setdefault(run_id, []).append(entry)
+    CAPTURES[run_id].append(entry)
     started = time.perf_counter()
 
     if run_id in FAKE_RUNS:
@@ -481,7 +547,6 @@ async def proxy(run_id: str, path: str, request: Request) -> Response:
 # ===================================================================== the API key
 
 PAGE_KEY: str | None = None  # entered on the page. Only ever in memory: never saved, logged or sent back
-LOCAL_NAMES = {"127.0.0.1", "localhost", "::1"}
 
 
 def _signed_in() -> bool:
@@ -613,7 +678,7 @@ def run_one(fw: str, query: dict[str, Any], model: str, fake: bool, repeat: int 
             answer = RUNNERS[fw](query["text"], model, f"http://127.0.0.1:{PORT}/proxy/{run_id}",
                                  "fake-key" if fake else api_key, notes_dir, trace,
                                  bool(query.get("raise_tool_errors")), kit) or ""
-        except Exception as exc:  # one framework failing must not stop the experiment
+        except Exception as exc:  # noqa: BLE001 - one framework failing must not stop the experiment
             error = _hide_key(f"{type(exc).__name__}: {exc}", api_key)[:800]
     wall_ms = (time.perf_counter() - t0) * 1000
     ended = live["ended"] = time.time()
@@ -671,7 +736,7 @@ def rescore_file(path: Path) -> None:
     if not backup.exists():
         backup.write_bytes(path.read_bytes())
     data["rescored_at"] = datetime.now().isoformat(timespec="seconds")
-    path.write_text(json.dumps(data, indent=1, default=str), encoding="utf-8")
+    write_safely(path, json.dumps(data, indent=1, default=str))
     print(f"{path.name}: {changed} results changed, {kept} left as they were. Old file kept as {backup.name}")
 
 
@@ -698,7 +763,10 @@ def derive(run: dict[str, Any]) -> dict[str, Any]:
     other = [c for c in reqs if not _is_llm_call(c)]
     has_trace = run.get("trace") is not None
     tools = [t for t in run.get("trace") or [] if t.get("type") == "tool_call"]
-    tok = lambda k: sum(c.get(k) or 0 for c in calls)  # noqa: E731
+
+    def tok(k: str) -> int:
+        return sum(c.get(k) or 0 for c in calls)
+
     inp, out, cr, cw = tok("input_tokens"), tok("output_tokens"), tok("cache_read_tokens"), tok("cache_write_tokens")
     first = calls[0] if calls else {}
     wall = run["wall_ms"]
@@ -709,7 +777,13 @@ def derive(run: dict[str, Any]) -> dict[str, Any]:
     setup = (reqs[0]["t0"] - run["started"]) * 1000 if reqs and reqs[0].get("t0") and run.get("started") else None
     setup = min(max(setup, 0.0), framework_ms) if setup is not None else None
     model = run.get("model", "")
+    last_messages = (calls[-1].get("body") or {}).get("messages") or [] if calls and isinstance(calls[-1].get("body"), dict) else []
+    sent_back = sum(isinstance(b, dict) and b.get("type") in THINKING for m in last_messages if m.get("role") == "assistant"
+                    for b in (m["content"] if isinstance(m.get("content"), list) else []))
+    counted = bool(calls) and all("thinking_blocks" in c for c in calls)  # not recorded before 30 December 2026
     return {
+        "thinking_received": sum(c["thinking_blocks"] for c in calls[:-1]) if counted else None, "thinking_sent_back": sent_back,
+        "first_call_cache_read_tokens": first.get("cache_read_tokens") or 0,
         "llm_calls": len(calls), "other_api_calls": len(other), "other_paths": sorted({c["path"] for c in other}),
         "tool_calls": len(tools) if has_trace else len(run.get("tools_used", [])),
         "tool_errors": sum(1 for t in tools if t["is_error"]),
@@ -833,7 +907,10 @@ def _cost_per_1k(rows: list[dict[str, Any]], model: str) -> dict[str, float] | N
     tokens = {kind: statistics.fmean(x[key] for x in rows) for kind, key in kinds.items()}
     cost = {kind: tokens[kind] * price[kind] / 1000 for kind in kinds}
     prompt = tokens["input"] + tokens["cache_write"] + tokens["cache_read"]
+    # Text the first request read from the cache was put there by an earlier run. Alone, this run would have had to save it.
+    borrowed = statistics.fmean(x["first_call_cache_read_tokens"] for x in rows)
     return {**{k: round(v, 6) for k, v in cost.items()}, "total": round(sum(cost.values()), 6),
+            "fresh_cache": round(sum(cost.values()) + borrowed * (price["cache_write"] - price["cache_read"]) / 1000, 6),
             "without_cache": round((prompt * price["input"] + tokens["output"] * price["output"]) / 1000, 6)}
 
 
@@ -891,7 +968,29 @@ def _stage_stats(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]] | None
     return out
 
 
-def analyze(runs: list[dict[str, Any]], queries: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+MARGIN_MIN_QUESTIONS = 10
+
+
+def _versus(rows: list[dict[str, Any]], base: list[dict[str, Any]], key: str) -> dict[str, Any] | None:
+    """Average difference from the plain loop on the same questions, with a 95% range (paired bootstrap over questions)."""
+
+    def by_question(xs: list[dict[str, Any]]) -> dict[int, float]:
+        found: dict[int, list[float]] = {}
+        for x in xs:
+            found.setdefault(x["query_id"], []).append(x[key])
+        return {q: statistics.fmean(v) for q, v in found.items()}
+
+    mine, plain = by_question(rows), by_question(base)
+    gaps = [mine[q] - plain[q] for q in mine if q in plain]
+    if len(gaps) < MARGIN_MIN_QUESTIONS:
+        return None
+    rng = random.Random(0)
+    means = sorted(statistics.fmean(rng.choices(gaps, k=len(gaps))) for _ in range(2000))
+    low, high = means[50], means[-51]
+    return {"diff": round(statistics.fmean(gaps), 7), "low": round(low, 7), "high": round(high, 7), "clear": low > 0 or high < 0}
+
+
+def analyze(runs: list[dict[str, Any]], queries: list[dict[str, Any]] | None = None, margins: bool = True) -> dict[str, Any]:
     queries = queries or QUERIES
     rows = []
     seen: set[str] = set()
@@ -936,6 +1035,9 @@ def analyze(runs: list[dict[str, Any]], queries: list[dict[str, Any]] | None = N
             "avg_wall_ms": avg(warm, "wall_ms"),
             "breakdown": {k: avg(warm, k) for k in ("llm_ms", "other_api_ms", "tool_ms", "framework_ms", "setup_ms", "between_ms")},
             "stages": _stage_stats(warm),
+            "cost_per_1k_correct": round(1000 * sum(x["cost_usd"] for x in rs) / right, 6) if (right := sum(bool(x["correct"]) for x in rs)) else None,
+            "thinking_received": sum(x["thinking_received"] for x in rs) if rs and all(x["thinking_received"] is not None for x in rs) else None,
+            "thinking_sent_back": sum(x["thinking_sent_back"] for x in rs),
             "cold_query_id": cold["query_id"] if cold else None,
             "cold_wall_ms": cold["wall_ms"] if cold else None,
             "cold_framework_ms": cold["framework_ms"] if cold else None,
@@ -947,7 +1049,13 @@ def analyze(runs: list[dict[str, Any]], queries: list[dict[str, Any]] | None = N
         }
 
     # compared with the plain loop on the same query
-    key = lambda x: (x["query_id"], x["repeat"])  # noqa: E731  (same query, same round)
+    def key(x: dict[str, Any]) -> tuple[int, int]:  # same query, same round
+        return x["query_id"], x["repeat"]
+
+    usable = {fw: [x for x in rs if not x["error"] and not x["cold"]] for fw, rs in rows_fw.items()}
+    for fw in FRAMEWORKS:
+        pair = {k: _versus(usable[fw], usable["plain"], k) for k in ("wall_ms", "cost_usd")} if margins and fw != "plain" else {}
+        metrics[fw]["vs_plain"] = pair if pair and all(pair.values()) else None
     base = {key(x): x for x in rows_fw["plain"] if not x["error"]}
     for fw, rs in rows_fw.items():
         pairs = [x for x in rs if not x["error"] and key(x) in base]
@@ -959,16 +1067,16 @@ def analyze(runs: list[dict[str, Any]], queries: list[dict[str, Any]] | None = N
     for fw, rs in by_fw.items():
         examples = []
         for r in rs:
-            tools = [t for t in r.get("trace") or [] if t.get("type") == "tool_call"]
+            ran = [t for t in r.get("trace") or [] if t.get("type") == "tool_call"]
             seen_results = _tool_results_seen(r.get("requests") or [])
-            for i, t in enumerate(tools):
+            for i, t in enumerate(ran):
                 if t["is_error"]:
                     got = seen_results[i] if i < len(seen_results) else None
                     examples.append({"query_id": r["query_id"], "tool": t["name"], "tool_output": t["output"][:300],
                                      "raised": bool(t.get("raised")), "model_saw": got["content"] if got else None,
                                      "flagged": got["is_error"] if got else None,
                                      # "error: msg" (caught) or "ValueError: msg" (raised): look for msg itself
-                                     "message_passed": bool(got) and t["output"].split(": ", 1)[-1][:30] in got["content"]})
+                                     "message_passed": got is not None and t["output"].split(": ", 1)[-1][:30] in got["content"]})
         distinct = list({(e["query_id"], e["tool"], str(e["model_saw"])): e for e in examples}.values())
         error_handling[fw] = {"count": len(examples), "examples": distinct[:6], "raised": sum(e["raised"] for e in examples),
                               "message_passed": sum(e["message_passed"] for e in examples),
@@ -997,16 +1105,16 @@ def analyze(runs: list[dict[str, Any]], queries: list[dict[str, Any]] | None = N
     def firsts(fw: str) -> dict[int, dict[str, Any]]:
         return {r["query_id"]: req for r in by_fw[fw] if (req := _first_request(r))}
 
-    base = firsts("plain")
+    plain_firsts = firsts("plain")
     adds: dict[str, Any] = {}
     for fw in FRAMEWORKS:
         mine = firsts(fw)
-        common = [q for q in mine if q in base]
+        common = [q for q in mine if q in plain_firsts]
         if not mine:
             adds[fw] = None
             continue
         qid = common[0] if common else next(iter(mine))
-        req, ref = mine[qid], base.get(qid)
+        req, ref = mine[qid], plain_firsts.get(qid)
         body, ref_body = req["body"], (ref or {}).get("body") or {}
         query_text = next((q["text"] for q in [*queries, *ALL_QUERIES] if q["id"] == qid), "")
         user0 = _content_text((body.get("messages") or [{}])[0].get("content"))
@@ -1014,7 +1122,7 @@ def analyze(runs: list[dict[str, Any]], queries: list[dict[str, Any]] | None = N
         params = {k: v for k, v in body.items() if k not in ("messages", "system", "tools")}
         ref_params = {k: v for k, v in ref_body.items() if k not in ("messages", "system", "tools")}
         tools, ref_tools = _tools(body), _tools(ref_body)
-        tool_rows = []
+        tool_rows: list[dict[str, Any]] = []
         for name in sorted(set(tools) | set(ref_tools)):
             a, b = ref_tools.get(name), tools.get(name)
             if a is None or b is None:
@@ -1025,7 +1133,7 @@ def analyze(runs: list[dict[str, Any]], queries: list[dict[str, Any]] | None = N
                                   "schema_changed": a.get("input_schema") != b.get("input_schema"),
                                   "extra_keys": sorted(set(b) - set(a))})
         headers, ref_headers = req.get("headers", {}), (ref or {}).get("headers", {})
-        interesting = lambda h: h.startswith("anthropic") or h in ("user-agent", "x-stainless-package-version", "x-stainless-lang")  # noqa: E731
+        interesting = re.compile(r"anthropic.*|user-agent|x-stainless-package-version|x-stainless-lang")
         adds[fw] = {
             "query_id": qid,
             "system": _system_text(body), "system_chars": len(_system_text(body)),
@@ -1040,7 +1148,7 @@ def analyze(runs: list[dict[str, Any]], queries: list[dict[str, Any]] | None = N
             "tool_count": len(tools), "tool_diff": tool_rows,
             "header_diff": [{"key": k, "plain": ref_headers.get(k), "this": headers.get(k)}
                             for k in sorted(set(headers) | set(ref_headers))
-                            if interesting(k.lower()) and ref_headers.get(k) != headers.get(k)],
+                            if interesting.fullmatch(k.lower()) and ref_headers.get(k) != headers.get(k)],
             "streamed": bool(req.get("streamed")),
             "endpoint": req["path"],
         }
@@ -1051,11 +1159,29 @@ def analyze(runs: list[dict[str, Any]], queries: list[dict[str, Any]] | None = N
 # ===================================================================== experiments
 
 
+def rotated(turn: int) -> list[str]:
+    """The frameworks, starting one further each time, so none is always first or last."""
+    names = list(FRAMEWORKS)
+    shift = turn % len(names)
+    return names[shift:] + names[:shift]
+
+
+def environment() -> dict[str, Any]:
+    """Saved with every result, so a run can be repeated with the same versions."""
+    return {"python": platform.python_version(), "system": f"{platform.system()} {platform.release()} {platform.machine()}",
+            "packages": {d.metadata["Name"]: d.version for d in importlib.metadata.distributions()}}
+
+
 class DiffExperiment:
-    def __init__(self, model: str, fake: bool, suite: str = "standard", repeats: int = 1, api_key: str | None = None) -> None:
+    def __init__(self, model: str, fake: bool, suite: str = "standard", repeats: int = 1, api_key: str | None = None,
+                 max_usd: float | None = None) -> None:
         self.id = f"diff_{datetime.now().strftime('%Y%m%d-%H%M%S')}_{suite}_{model}{'_fake' if fake else ''}"
         self.model, self.fake, self.suite, self.repeats = model, fake, suite, repeats
-        self.status, self.error = "running", None
+        self.status = "running"
+        self.error: str | None = None
+        self.max_usd, self.spent_usd, self.stop_asked = None if fake else max_usd, 0.0, False
+        self.stopped_because: str | None = None
+        self.startup_ms: dict[str, float | None] = {}
         self.started_at = datetime.now().isoformat(timespec="seconds")
         self.finished_at: str | None = None
         self.runs: list[dict[str, Any]] = []
@@ -1070,30 +1196,39 @@ class DiffExperiment:
         return {"id": self.id, "model": self.model, "model_label": MODELS[self.model]["label"], "fake": self.fake,
                 "status": self.status, "error": self.error, "started_at": self.started_at,
                 "finished_at": self.finished_at, "done": len(self.runs), "total": self.total,
-                "current": self.current, "frameworks": framework_info(), "suite": self.suite, "repeats": self.repeats,
+                "max_usd": self.max_usd, "spent_usd": round(self.spent_usd, 6), "stopped_because": self.stopped_because,
+                "startup_ms": self.startup_ms, "current": self.current, "frameworks": framework_info(), "suite": self.suite, "repeats": self.repeats,
                 **self.custom}
 
     def save(self) -> None:
         RESULTS_DIR.mkdir(exist_ok=True)
-        (RESULTS_DIR / f"{self.id}.json").write_text(
-            json.dumps({**self.meta(), "runs": self.runs}, indent=1, default=str), encoding="utf-8")
+        write_safely(RESULTS_DIR / f"{self.id}.json",
+                     json.dumps({**self.meta(), "environment": environment(), "runs": self.runs}, indent=1, default=str))
 
     def run(self) -> None:
         try:
+            if not self.fake:  # takes up to a minute, and no time in a dry run is real anyway
+                self.current = "measuring how long each framework takes to load (once, up to a minute)"
+                self.startup_ms = startup_times()
             for repeat in range(1, self.repeats + 1):  # whole rounds, so slow periods hit every framework alike
-                for query in SUITES[self.suite]:
-                    for fw in FRAMEWORKS:  # one at a time, so frameworks never share the event loop or globals
+                for n, query in enumerate(SUITES[self.suite]):
+                    for fw in rotated(n + repeat - 1):  # one at a time, so frameworks never share the event loop or globals
+                        self.stopped_because = stop_reason(self.stop_asked, self.spent_usd, self.max_usd)
+                        if self.stopped_because:
+                            return
                         self.current = f"run {repeat} · {FRAMEWORKS[fw]['label']} · Q{query['id']}"
                         self.runs.append(run_one(fw, query, self.model, self.fake, repeat, self._api_key,
                                                  lambda live: setattr(self, "live", live)))
                         self.live = None
+                        self.spent_usd += derive(self.runs[-1])["cost_usd"]
                     self.save()
-            self.status = "finished"
-        except Exception as exc:
-            self.status, self.error = "failed", _hide_key(f"{type(exc).__name__}: {exc}", self._api_key)
-        self.current, self.live = "", None
-        self.finished_at = datetime.now().isoformat(timespec="seconds")
-        self.save()
+        except Exception as exc:  # noqa: BLE001 - shown on the page and saved with the results
+            self.error = _hide_key(f"{type(exc).__name__}: {exc}", self._api_key)
+        finally:
+            self.current, self.live = "", None
+            self.finished_at = datetime.now().isoformat(timespec="seconds")
+            self.status = "failed" if self.error else "stopped" if self.stopped_because else "finished"
+            self.save()
 
 
 EXPERIMENTS: dict[str, DiffExperiment] = {}
@@ -1113,7 +1248,7 @@ def _load(exp_id: str) -> dict[str, Any]:
     path = RESULTS_DIR / f"{Path(exp_id).name}.json"
     if not exp_id.startswith("diff_") or not path.is_file():
         raise HTTPException(404, "experiment not found")
-    return json.loads(path.read_text(encoding="utf-8"))
+    return mark_interrupted(json.loads(path.read_text(encoding="utf-8")))
 
 
 class KeyRequest(BaseModel):
@@ -1125,6 +1260,7 @@ class StartRequest(BaseModel):
     fake: bool = False
     suite: str = "standard"
     repeats: int = Field(1, ge=1, le=5)
+    max_usd: float | None = Field(1.0, gt=0, le=1000)  # null: no limit
 
 
 @app.get("/")
@@ -1137,11 +1273,9 @@ def tool_sets() -> dict[str, list[dict[str, Any]]]:
     return {"standard": built_in, "stress": built_in, **({"custom": tool_list(PACK.definitions)} if PACK else {})}
 
 
-@app.post("/api/key")
-async def set_key(req: KeyRequest, request: Request) -> dict[str, Any]:
+@app.post("/api/key", dependencies=[Depends(local_only)])
+async def set_key(req: KeyRequest) -> dict[str, Any]:
     global PAGE_KEY
-    if request.url.hostname not in LOCAL_NAMES:
-        raise HTTPException(403, "for safety, a key can only be entered on the computer that runs the server")
     key = req.key.strip()
     if not re.fullmatch(r"sk-ant-[A-Za-z0-9_-]+", key):
         raise HTTPException(400, "that does not look like an Anthropic API key; it should start with sk-ant-")
@@ -1152,7 +1286,7 @@ async def set_key(req: KeyRequest, request: Request) -> dict[str, Any]:
     return {"key": key_status(), "checked": bool(works)}
 
 
-@app.delete("/api/key")
+@app.delete("/api/key", dependencies=[Depends(local_only)])
 def forget_key() -> dict[str, str]:
     global PAGE_KEY
     PAGE_KEY = None
@@ -1166,7 +1300,19 @@ def config() -> dict[str, Any]:
             "running": next((e.id for e in EXPERIMENTS.values() if e.status == "running"), None)}
 
 
-@app.post("/api/diff")
+@app.post("/api/diff/{exp_id}/stop", dependencies=[Depends(local_only)])
+def stop(exp_id: str) -> dict[str, bool]:
+    """Ends after the run that is going on now. Everything so far is kept."""
+    exp = EXPERIMENTS.get(exp_id)
+    if exp is None:
+        raise HTTPException(404, "experiment not found in this server")
+    if exp.status != "running":
+        raise HTTPException(409, "it has already ended")
+    exp.stop_asked = True
+    return {"stopping": True}
+
+
+@app.post("/api/diff", dependencies=[Depends(local_only)])
 def start(req: StartRequest) -> dict[str, str]:
     if req.model not in MODELS:
         raise HTTPException(400, "unknown model")
@@ -1176,7 +1322,7 @@ def start(req: StartRequest) -> dict[str, str]:
         raise HTTPException(400, "no API key: enter one above, or tick Dry run")
     if any(e.status == "running" for e in EXPERIMENTS.values()):
         raise HTTPException(409, "an experiment is already running")
-    exp = DiffExperiment(req.model, req.fake, req.suite, req.repeats, None if req.fake else PAGE_KEY)
+    exp = DiffExperiment(req.model, req.fake, req.suite, req.repeats, None if req.fake else PAGE_KEY, req.max_usd)
     EXPERIMENTS[exp.id] = exp
     threading.Thread(target=exp.run, daemon=True).start()
     return {"id": exp.id}
@@ -1192,7 +1338,7 @@ def get_diff(exp_id: str) -> JSONResponse:
     first = next((c for r in runs if r["framework"] == "plain" and (c := _first_request(r))), None)  # the tools as they were then
     tools = tool_list(first["body"].get("tools") or []) if first else tool_sets().get(suite, [])
     return JSONResponse({**data, "suite": suite, "repeats": data.get("repeats") or 1, "tools": tools,
-                         "analysis": analyze(runs, data.get("queries") or SUITES[suite])})
+                         "analysis": analyze(runs, data.get("queries") or SUITES[suite], margins=data.get("status") != "running")})
 
 
 @app.get("/api/diff/{exp_id}/flow")
@@ -1236,8 +1382,10 @@ def list_diffs() -> list[dict[str, Any]]:
     for path in sorted(RESULTS_DIR.glob("diff_*.json"), reverse=True) if RESULTS_DIR.is_dir() else []:
         try:
             d = json.loads(path.read_text(encoding="utf-8"))
+            if d.get("id") not in EXPERIMENTS:
+                d = mark_interrupted(d)
             out.append({k: d.get(k) for k in ("id", "model_label", "fake", "status", "started_at", "done", "total", "suite", "repeats", "pack")})
-        except Exception:
+        except (OSError, ValueError, AttributeError):  # not a readable result file
             continue
     return out
 
@@ -1276,7 +1424,7 @@ def main() -> None:
         rescore_file(path if path.is_file() else RESULTS_DIR / Path(args.rescore).name)
         return
     DEFAULT_FAKE, PORT = args.fake, args.port
-    for key, info in framework_info().items():
+    for info in framework_info().values():
         print(f"  {info['label']:<28} {'v' + info['version'] if info['installed'] and info['version'] else 'NOT INSTALLED'}")
     print(f"Open http://{args.host}:{args.port}")
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")

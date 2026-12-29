@@ -19,13 +19,16 @@ import ast
 import operator
 import sys
 import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict
 
 import anthropic
-from langchain_core.runnables import RunnableConfig  # only a type hint; LangGraph needs it to pass config
-from langgraph.graph import END, START, StateGraph
+from langchain_core.runnables import (
+    RunnableConfig,  # only a type hint; LangGraph needs it to pass config
+)
+from langgraph.graph import START, StateGraph
 
 MODEL = "claude-opus-5-5"
 MAX_TURNS = 10  # safety limit: stop after this many model calls
@@ -41,7 +44,7 @@ SYSTEM_PROMPT = (
 # ===================================================================== 1. TOOL FUNCTIONS
 # Identical to simple_agent.py (copied verbatim, so the comparison is fair).
 
-_OPS = {
+_OPS: dict[type, Callable[..., Any]] = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
     ast.Mult: operator.mul,
@@ -75,7 +78,7 @@ _UNITS = {"km": "km", "kilometers": "km", "kilometres": "km", "mi": "miles", "mi
           "miles": "miles", "kg": "kg", "kilograms": "kg", "lb": "lb", "lbs": "lb", "pounds": "lb",
           "c": "c", "celsius": "c", "f": "f", "fahrenheit": "f", "l": "l", "liters": "l",
           "litres": "l", "gal": "gal", "gallon": "gal", "gallons": "gal"}
-_CONVERSIONS = {
+_CONVERSIONS: dict[tuple[str | None, str | None], Callable[[float], float]] = {
     ("km", "miles"): lambda v: v / 1.609344, ("miles", "km"): lambda v: v * 1.609344,
     ("kg", "lb"): lambda v: v / 0.45359237, ("lb", "kg"): lambda v: v * 0.45359237,
     ("c", "f"): lambda v: v * 9 / 5 + 32, ("f", "c"): lambda v: (v - 32) * 5 / 9,
@@ -175,7 +178,7 @@ TOOLS = [
 ]
 
 # Maps the tool name the model asks for to the Python function that runs it.
-TOOL_FUNCTIONS = {
+TOOL_FUNCTIONS: dict[str, Callable[..., str]] = {
     "calculator": calculator,
     "get_time": get_time,
     "unit_convert": unit_convert,
@@ -195,7 +198,7 @@ def run_tool(name: str, args: dict, notes_dir: Path) -> tuple[str, bool]:
         args = {**args, "notes_dir": notes_dir}
     try:
         return func(**args), False
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - the model is told about any tool error
         return f"error: {exc}", True
 
 
@@ -257,7 +260,7 @@ def agent_node(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         system=run["system"],
         tools=run["tools"],
         messages=state["messages"],
-        **request_options(run["model"]),
+        **(request_options(run["model"]) if run["fallback"] else {}),
     )
     run["trace"].append(llm_event(turn, (time.perf_counter() - started) * 1000, response))
     update: dict[str, Any] = {
@@ -299,7 +302,7 @@ def tools_node(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
 def route_after_agent(state: AgentState) -> Literal["tools", "__end__"]:
     if state["stop_reason"] == "tool_use" and state["turns"] < MAX_TURNS:
         return "tools"
-    return END
+    return "__end__"  # the value of END
 
 
 # ===================================================================== 6. BUILD THE GRAPH (once)
@@ -324,9 +327,10 @@ def run_agent(
     tools: list[dict[str, Any]] | None = None,  # other tool definitions, with `run` to run them
     run: Any = None,
     system: str = SYSTEM_PROMPT,
+    fallback: bool = True,  # False: don't ask for a fallback model (request_diff.py, as the frameworks don't)
 ) -> str:
     trace = trace if trace is not None else []
-    config = {
+    config: RunnableConfig = {
         "configurable": {
             "client": client or anthropic.Anthropic(),  # reads ANTHROPIC_API_KEY (or `ant auth login`)
             "model": model,
@@ -335,12 +339,12 @@ def run_agent(
             "tools": tools or TOOLS,
             "run_tool": run or run_tool,
             "system": system,
+            "fallback": fallback,
         },
         "recursion_limit": 2 * MAX_TURNS + 5,
     }
-    final = graph.invoke(
-        {"messages": [{"role": "user", "content": task}], "turns": 0, "stop_reason": "", "answer": ""}, config
-    )
+    start: AgentState = {"messages": [{"role": "user", "content": task}], "turns": 0, "stop_reason": "", "answer": ""}
+    final = graph.invoke(start, config)
     if final["answer"]:
         return final["answer"]
     trace.append({"type": "turn_limit", "turns": MAX_TURNS})

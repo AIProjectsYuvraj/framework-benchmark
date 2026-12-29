@@ -16,6 +16,7 @@ import ast
 import operator
 import sys
 import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -36,7 +37,7 @@ SYSTEM_PROMPT = (
 # ===================================================================== 1. TOOL FUNCTIONS
 # Plain Python functions. Each takes the arguments the model sends and returns a string.
 
-_OPS = {
+_OPS: dict[type, Callable[..., Any]] = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
     ast.Mult: operator.mul,
@@ -70,7 +71,7 @@ _UNITS = {"km": "km", "kilometers": "km", "kilometres": "km", "mi": "miles", "mi
           "miles": "miles", "kg": "kg", "kilograms": "kg", "lb": "lb", "lbs": "lb", "pounds": "lb",
           "c": "c", "celsius": "c", "f": "f", "fahrenheit": "f", "l": "l", "liters": "l",
           "litres": "l", "gal": "gal", "gallon": "gal", "gallons": "gal"}
-_CONVERSIONS = {
+_CONVERSIONS: dict[tuple[str | None, str | None], Callable[[float], float]] = {
     ("km", "miles"): lambda v: v / 1.609344, ("miles", "km"): lambda v: v * 1.609344,
     ("kg", "lb"): lambda v: v / 0.45359237, ("lb", "kg"): lambda v: v * 0.45359237,
     ("c", "f"): lambda v: v * 9 / 5 + 32, ("f", "c"): lambda v: (v - 32) * 5 / 9,
@@ -170,7 +171,7 @@ TOOLS = [
 ]
 
 # Maps the tool name the model asks for to the Python function that runs it.
-TOOL_FUNCTIONS = {
+TOOL_FUNCTIONS: dict[str, Callable[..., str]] = {
     "calculator": calculator,
     "get_time": get_time,
     "unit_convert": unit_convert,
@@ -190,7 +191,7 @@ def run_tool(name: str, args: dict, notes_dir: Path) -> tuple[str, bool]:
         args = {**args, "notes_dir": notes_dir}
     try:
         return func(**args), False
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - the model is told about any tool error
         return f"error: {exc}", True
 
 
@@ -233,6 +234,7 @@ def run_agent(
     tools: list[dict[str, Any]] | None = None,  # other tool definitions, with `run` to run them
     run: Any = None,
     system: str = SYSTEM_PROMPT,
+    fallback: bool = True,  # False: don't ask for a fallback model (request_diff.py, as the frameworks don't)
 ) -> str:
     client = client or anthropic.Anthropic()  # reads ANTHROPIC_API_KEY (or your `ant auth login` profile)
     notes_dir = notes_dir or NOTES_DIR
@@ -247,7 +249,7 @@ def run_agent(
             system=system,
             tools=tools or TOOLS,
             messages=messages,
-            **request_options(model),
+            **(request_options(model) if fallback else {}),
         )
         trace.append(llm_event(turn, (time.perf_counter() - started) * 1000, response))
 

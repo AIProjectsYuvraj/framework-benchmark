@@ -30,10 +30,11 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace as NS
 from typing import Any
+from urllib.parse import urlsplit
 
 import anthropic
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -45,15 +46,15 @@ RESULTS_DIR = HERE / "results"
 FIXTURES = HERE / "fixtures" / "notes"
 QUERIES: list[dict[str, Any]] = json.loads((HERE / "queries.json").read_text(encoding="utf-8"))
 
-AGENTS = {
+AGENTS: dict[str, dict[str, Any]] = {
     "plain": {"label": "Plain loop", "framework": "Hand-written while loop (Anthropic SDK only)",
               "module": simple_agent, "file": "simple_agent.py"},
     "langgraph": {"label": "LangGraph", "framework": "LangGraph StateGraph (agent ⇄ tools)",
                   "module": langgraph_agent, "file": "langgraph_agent.py"},
 }
 
-# $ per million tokens. Cache prices: reads as published; writes estimated at 1.25x input.
-MODELS = {
+# $ per million tokens. Cache writes cost 1.25x input, as published for the 5-minute cache.
+MODELS: dict[str, dict[str, Any]] = {
     "claude-opus-5-5": {"label": "Claude Opus 5.5", "input": 4.00, "output": 20.00,
                         "cache_read": 0.20, "cache_write": 5.00},
     "claude-sonnet-5-5": {"label": "Claude Sonnet 5.5", "input": 2.00, "output": 10.00,
@@ -73,9 +74,9 @@ def _import_ms(module: str) -> float | None:
     """Import time in a fresh process, so one module's imports don't speed up the other's."""
     code = f"import time; t = time.perf_counter(); import {module}; print((time.perf_counter() - t) * 1000)"
     try:
-        out = subprocess.run([sys.executable, "-c", code], cwd=HERE, capture_output=True, text=True, timeout=120)
+        out = subprocess.run([sys.executable, "-c", code], cwd=HERE, capture_output=True, text=True, timeout=120, check=True)
         return round(float(out.stdout.strip().splitlines()[-1]), 1)
-    except Exception:
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return None
 
 
@@ -359,7 +360,7 @@ def run_one(agent: str, query: dict[str, Any], repeat: int, model: str, client: 
         answer = AGENTS[agent]["module"].run_agent(
             query["text"], model=model, client=client, trace=trace, notes_dir=notes_dir
         )
-    except Exception as exc:  # an API error must not stop the experiment
+    except Exception as exc:  # noqa: BLE001 - an API error must not stop the experiment
         answer, error = "", f"{type(exc).__name__}: {exc}"[:500]
     wall_ms = (time.perf_counter() - t0) * 1000
 
@@ -483,16 +484,47 @@ def summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
     return {"overall": overall, "per_query": per_query, "head_to_head": wins}
 
 
+# ===================================================================== safety: who may start runs, and when to stop
+
+LOCAL_NAMES = {"127.0.0.1", "localhost", "::1", "::ffff:127.0.0.1"}
+
+
+def local_only(request: Request) -> None:
+    """Runs cost money and use this computer's API key, so only a page opened on this computer may control them."""
+    origin = request.headers.get("origin")
+    names = [request.url.hostname, request.client.host if request.client else None, urlsplit(origin).hostname if origin else "localhost"]
+    if any(name not in LOCAL_NAMES for name in names):
+        raise HTTPException(403, "for safety, this only works in a browser on the computer that runs the server, at http://127.0.0.1")
+
+
+def stop_reason(stop_asked: bool, spent: float, limit: float | None) -> str | None:
+    """Why an experiment should end now, or None to carry on. Checked between runs, so a limit can be passed by one run."""
+    if stop_asked:
+        return "you stopped it"
+    if limit is not None and spent >= limit:
+        return f"the spending limit of ${limit:.2f} was reached"
+    return None
+
+
+def write_safely(path: Path, text: str) -> None:
+    """Replaces the file only once the new one is complete, so being killed while saving can't lose earlier results."""
+    part = path.with_name(path.name + ".part")
+    part.write_text(text, encoding="utf-8")
+    part.replace(path)
+
+
 # ===================================================================== experiments
 
 
 class Experiment:
-    def __init__(self, model: str, repeats: int, fake: bool) -> None:
+    def __init__(self, model: str, repeats: int, fake: bool, max_usd: float | None = None) -> None:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         self.id = f"{stamp}_{model}{'_fake' if fake else ''}"
         self.model, self.repeats, self.fake = model, repeats, fake
         self.status = "running"
         self.error: str | None = None
+        self.max_usd, self.stop_asked = None if fake else max_usd, False
+        self.stopped_because: str | None = None
         self.started_at = datetime.now().isoformat(timespec="seconds")
         self.finished_at: str | None = None
         self.runs: list[dict[str, Any]] = []
@@ -509,6 +541,7 @@ class Experiment:
         return {
             "id": self.id, "model": self.model, "model_label": MODELS[self.model]["label"],
             "repeats": self.repeats, "fake": self.fake, "status": self.status, "error": self.error,
+            "stopped_because": self.stopped_because,
             "started_at": self.started_at, "finished_at": self.finished_at, "total": self.total,
             "done": len(self.runs), "fairness": FAIRNESS, "one_time": ONE_TIME,
             "runs": self.runs, "summary": summarize(self.runs),
@@ -516,23 +549,25 @@ class Experiment:
 
     def save(self) -> None:
         RESULTS_DIR.mkdir(exist_ok=True)
-        (RESULTS_DIR / f"{self.id}.json").write_text(json.dumps(self.snapshot(), indent=1, default=str), encoding="utf-8")
-        (RESULTS_DIR / f"{self.id}.csv").write_text(runs_csv(self.runs), encoding="utf-8")
+        write_safely(RESULTS_DIR / f"{self.id}.json", json.dumps(self.snapshot(), indent=1, default=str))
+        write_safely(RESULTS_DIR / f"{self.id}.csv", runs_csv(self.runs))
 
     def run(self) -> None:
         try:
             client = FakeClient() if self.fake else anthropic.Anthropic()
             with ThreadPoolExecutor(max_workers=len(AGENTS)) as pool:
-                for query in QUERIES:
-                    for repeat in range(1, self.repeats + 1):
-                        futures = [pool.submit(run_one, a, query, repeat, self.model, client) for a in AGENTS]
-                        for f in futures:
-                            result = f.result()
-                            self.runs.append(result)
-                            self.emit({"type": "run", "run": result, "done": len(self.runs), "total": self.total})
-                        self.save()
-            self.status = "finished"
-        except Exception as exc:
+                for query, repeat in [(q, n) for q in QUERIES for n in range(1, self.repeats + 1)]:
+                    self.stopped_because = stop_reason(self.stop_asked, sum(r["cost_usd"] for r in self.runs), self.max_usd)
+                    if self.stopped_because:
+                        break
+                    futures = [pool.submit(run_one, a, query, repeat, self.model, client) for a in AGENTS]
+                    for f in futures:
+                        result = f.result()
+                        self.runs.append(result)
+                        self.emit({"type": "run", "run": result, "done": len(self.runs), "total": self.total})
+                    self.save()
+            self.status = "stopped" if self.stopped_because else "finished"
+        except Exception as exc:  # noqa: BLE001 - shown on the page and saved with the results
             self.status, self.error = "failed", f"{type(exc).__name__}: {exc}"
         self.finished_at = datetime.now().isoformat(timespec="seconds")
         self.save()
@@ -562,7 +597,12 @@ def _load(exp_id: str) -> dict[str, Any]:
     path = RESULTS_DIR / f"{Path(exp_id).name}.json"
     if not path.is_file():
         raise HTTPException(404, "experiment not found")
-    return json.loads(path.read_text(encoding="utf-8"))
+    return mark_interrupted(json.loads(path.read_text(encoding="utf-8")))
+
+
+def mark_interrupted(saved: dict[str, Any]) -> dict[str, Any]:
+    """A file that still says "running" belongs to a server that was closed or killed during the run."""
+    return {**saved, "status": "interrupted"} if saved.get("status") == "running" else saved
 
 
 # ===================================================================== HTTP API
@@ -574,6 +614,7 @@ class StartRequest(BaseModel):
     model: str
     repeats: int = Field(3, ge=1, le=10)
     fake: bool = False
+    max_usd: float | None = Field(1.0, gt=0, le=1000)  # null: no limit
 
 
 @app.get("/")
@@ -597,13 +638,24 @@ def config() -> dict[str, Any]:
             "running": next((e.id for e in EXPERIMENTS.values() if e.status == "running"), None)}
 
 
-@app.post("/api/experiments")
+@app.post("/api/experiments/{exp_id}/stop", dependencies=[Depends(local_only)])
+def stop(exp_id: str) -> dict[str, bool]:
+    exp = EXPERIMENTS.get(exp_id)
+    if exp is None:
+        raise HTTPException(404, "experiment not running in this server")
+    if exp.status != "running":
+        raise HTTPException(409, "it has already ended")
+    exp.stop_asked = True
+    return {"stopping": True}
+
+
+@app.post("/api/experiments", dependencies=[Depends(local_only)])
 def start(req: StartRequest) -> dict[str, str]:
     if req.model not in MODELS:
         raise HTTPException(400, "unknown model")
     if any(e.status == "running" for e in EXPERIMENTS.values()):
         raise HTTPException(409, "an experiment is already running")
-    exp = Experiment(req.model, req.repeats, req.fake)
+    exp = Experiment(req.model, req.repeats, req.fake, req.max_usd)
     EXPERIMENTS[exp.id] = exp
     threading.Thread(target=exp.run, daemon=True).start()
     return {"id": exp.id}
@@ -655,8 +707,10 @@ def list_results() -> list[dict[str, Any]]:
     for path in sorted(RESULTS_DIR.glob("*.json"), reverse=True) if RESULTS_DIR.is_dir() else []:
         try:
             d = json.loads(path.read_text(encoding="utf-8"))
+            if d.get("id") not in EXPERIMENTS:
+                d = mark_interrupted(d)
             out.append({k: d.get(k) for k in ("id", "model_label", "repeats", "fake", "status", "started_at", "done", "total")})
-        except Exception:
+        except (OSError, ValueError, AttributeError):  # not a readable result file
             continue
     return out
 
