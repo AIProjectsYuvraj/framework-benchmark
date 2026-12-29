@@ -11,21 +11,37 @@ time went, and what the model was told when a tool failed. You run it on your ow
 
 ## What we found
 
-Claude Haiku 5.5, 23 December 2026.
+Claude Haiku 5.5, 30 multi-step questions, 2 runs each, 29 December 2026.
 
-1. **When tools work and answers are short, the framework doesn't change the answers.** Every framework found the
-   right answer to all 30 multi-step questions.
+| Framework | Success rate | Latency p50 | Latency p95 | Input tokens | Cached input | Output tokens | Cost per 1,000 runs |
+|---|---|---|---|---|---|---|---|
+| Plain loop | 100% | 4.26 s | 6.66 s | 5,115 | 0% | 509 | $0.77 |
+| LangGraph | 100% | 4.28 s | 7.05 s | 5,234 | 0% | 516 | $0.78 |
+| CrewAI | 100% | 8.92 s | 12.59 s | 5,684 | 85% | 620 | $0.46 |
+| Google ADK | 100% | 4.69 s | 6.37 s | 5,998 | 0% | 504 | $0.85 |
+| Microsoft Agent Framework | 100% | 4.80 s | 7.24 s | 5,747 | 0% | 504 | $0.83 |
+
+p50 is the typical run. p95 is a slow one: 95% of runs were faster. Tokens are averages per run.
+
+1. **When tools work and answers are short, the framework doesn't change the answers.** Every framework answered every
+   question correctly.
 2. **Defaults matter more than framework code.** Framework code took about 1% of run time or less. A low token limit and
    unhandled tool errors broke whole runs.
 3. **Set `max_tokens` yourself, and catch errors inside your tools.** Those two steps avoid every stress test failure
    below.
+4. **Turn on prompt caching.** It is why CrewAI costs the least while sending more tokens than the plain loop.
 
-### Time 
+### Why CrewAI is the cheapest and the slowest
 
-![Average time per run: CrewAI 9.48 seconds, the other four between 4.89 and 5.36 seconds](docs/time.svg)
+An agent sends the same instructions and tool definitions again with every model call. CrewAI turns on prompt caching by
+default, so 82% of its input was read from the cache, at a tenth of the normal price. Another 3% was being saved to it.
+Without caching, the same tokens would cost $0.88 per 1,000 runs, the most of the five. The other frameworks would also
+get cheaper with caching on.
 
-CrewAI made about two extra `count_tokens` calls for each model call. They added 3.2 seconds per run, a third of its
-total. The gaps between the other four come mostly from the model, which varies from run to run.
+It is slower because it makes about two extra `count_tokens` calls for each model call. They added 2.8 seconds per run,
+30% of its total. The gaps between the other four come mostly from the model, which varies from run to run.
+
+![Average time per run: CrewAI 9.04 seconds, the other four between 4.46 and 4.95 seconds](docs/time.svg)
 
 ### What each framework sends
 
@@ -33,21 +49,20 @@ total. The gaps between the other four come mostly from the model, which varies 
 
 The plain loop's first request averages 986 prompt tokens.
 
-| Framework | `max_tokens` | What it changed | Cost per run |
-|---|---|---|---|
-| Plain loop | 16,000 (our choice) | – | $0.00075 |
-| LangGraph | 16,000 (our choice) | Nothing | $0.00080 |
-| CrewAI | 32,000 | Extends the system prompt, wraps the question in a task template, rewrites all 6 tool definitions, turns on prompt caching | $0.00049 |
-| Google ADK | 8,192 | Adds a line to the system prompt, rewrites 4 tool definitions | $0.00086 |
-| Microsoft Agent Framework | 1,024 | Rewrites all 6 tool definitions | $0.00085 |
+| Framework | `max_tokens` | What it changed |
+|---|---|---|
+| Plain loop | 16,000 (our choice) | – |
+| LangGraph | 16,000 (our choice) | Nothing |
+| CrewAI | 32,000 | Extends the system prompt, wraps the question in a task template, rewrites all 6 tool definitions, turns on prompt caching |
+| Google ADK | 8,192 | Adds a line to the system prompt, rewrites 4 tool definitions |
+| Microsoft Agent Framework | 1,024 | Rewrites all 6 tool definitions |
 
-The LangGraph agent calls the Anthropic SDK directly inside its nodes, so it sends exactly what we wrote. CrewAI is
-the slowest and also the cheapest, because 85% of its prompt tokens were cached. The others would also get cheaper
-with caching turned on.
+The LangGraph agent calls the Anthropic SDK directly inside its nodes, so it sends exactly what we wrote.
 
 ### When things go wrong
 
-Five stress questions: two that need long answers and three where a tool raises an exception. One run each.
+Five stress questions: two that need long answers and three where a tool raises an exception. One run each, on
+23 December 2026.
 
 | Framework | Correct | What happened |
 |---|---|---|
@@ -61,15 +76,19 @@ The plain loop and LangGraph agents catch tool errors in our own code. The other
 is what this test compares. An earlier run with 3 repeats showed the same pattern: 15/15, 15/15, 15/15, 9/15 and 4/15,
 in the order of the table.
 
+Hidden errors reach your users. In the [example shop](packs/shop), we asked about an order that doesn't exist. Microsoft
+Agent Framework hid the reason from the model, which tried twice and then said it couldn't tell whether the order
+existed. Google ADK stopped without an answer. The other three said there was no such order.
+
 ### How far to trust this
 
-- One model and one run per question. Treat small differences in time, tokens or cost as chance.
+- One model, with two runs per standard question and one per stress question. Treat small differences in time, tokens or
+  cost as chance.
 - What each framework sends is not chance: it follows from the framework's defaults, for the versions listed in
   [requirements-diff.txt](requirements-diff.txt).
-- The automatic checks scored Microsoft Agent Framework 29/30, not 30/30. It found the right answer but saved it as
-  `kgnotes` instead of `kg-notes`, because our tool description allowed only letters and digits. We have since fixed
-  that question, and another with the same problem.
-- With every framework at 30/30, these questions can't show which framework gives better answers.
+- Costs use the prices in `benchmark.py`. The price for saving to the cache is an estimate.
+- Cached text expires. With long gaps between requests, caching saves less than it did here.
+- With every framework at 100%, these questions can't show which framework gives better answers.
 
 ## Quick start
 
