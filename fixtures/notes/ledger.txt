@@ -1,0 +1,5 @@
+All amounts in USD.
+Opening balance: 5400
+Withdrawals: 1275, 640, 88
+Deposits: 950
+Exchange rates are in the note called rates.

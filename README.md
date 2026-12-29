@@ -1,106 +1,140 @@
-# Agent benchmark: plain loop vs LangGraph, and what agent frameworks send to Claude
+# Framework Benchmark
 
-Two tool-using Claude agents built to the same spec (same model, same 6 tools, same system prompt, same turn limit).
-One runs a hand-written loop on the Anthropic SDK; the other runs the same loop as a LangGraph graph.
-A local web page runs both on the same queries and compares accuracy, tool calls, LLM calls, tokens, cost,
-latency and framework overhead.
+**What does your agent framework add to every Claude request?**
+
+The same agent, built five ways: a plain loop on the Anthropic SDK, LangGraph, CrewAI, Google ADK and Microsoft
+Agent Framework. All five get the same model, system prompt, turn limit and tools. Everything else stays at each
+framework's defaults.
+
+Every request goes through a local proxy that records it, so you can see what each framework changed, where the
+time went, and what the model was told when a tool failed. You run it on your own computer with your own API key.
+
+## What we found
+
+Claude Haiku 5.5, 23 December 2026.
+
+1. **When tools work and answers are short, the framework doesn't change the answers.** Every framework found the
+   right answer to all 30 multi-step questions.
+2. **Defaults matter more than framework code.** Framework code took about 1% of run time or less. A low token limit and
+   unhandled tool errors broke whole runs.
+3. **Set `max_tokens` yourself, and catch errors inside your tools.** Those two steps avoid every stress test failure
+   below.
+
+### Time 
+
+![Average time per run: CrewAI 9.48 seconds, the other four between 4.89 and 5.36 seconds](docs/time.svg)
+
+CrewAI made about two extra `count_tokens` calls for each model call. They added 3.2 seconds per run, a third of its
+total. The gaps between the other four come mostly from the model, which varies from run to run.
+
+### What each framework sends
+
+![Prompt tokens added to the first request: LangGraph 0, CrewAI 200, Google ADK 156, Microsoft Agent Framework 172](docs/tokens.svg)
+
+The plain loop's first request averages 986 prompt tokens.
+
+| Framework | `max_tokens` | What it changed | Cost per run |
+|---|---|---|---|
+| Plain loop | 16,000 (our choice) | – | $0.00075 |
+| LangGraph | 16,000 (our choice) | Nothing | $0.00080 |
+| CrewAI | 32,000 | Extends the system prompt, wraps the question in a task template, rewrites all 6 tool definitions, turns on prompt caching | $0.00049 |
+| Google ADK | 8,192 | Adds a line to the system prompt, rewrites 4 tool definitions | $0.00086 |
+| Microsoft Agent Framework | 1,024 | Rewrites all 6 tool definitions | $0.00085 |
+
+The LangGraph agent calls the Anthropic SDK directly inside its nodes, so it sends exactly what we wrote. CrewAI is
+the slowest and also the cheapest, because 85% of its prompt tokens were cached. The others would also get cheaper
+with caching turned on.
+
+### When things go wrong
+
+Five stress questions: two that need long answers and three where a tool raises an exception. One run each.
+
+| Framework | Correct | What happened |
+|---|---|---|
+| Plain loop | 5/5 | |
+| LangGraph | 5/5 | |
+| CrewAI | 5/5 | The model sees the error message, but it isn't marked as an error |
+| Microsoft Agent Framework | 3/5 | Both long answers were cut off at 1,024 tokens. For tool errors, the model sees only "Function failed" |
+| Google ADK | 1/5 | An exception in a tool ends the whole run. One crash was unplanned: the model typed `^` into the calculator |
+
+The plain loop and LangGraph agents catch tool errors in our own code. The other three rely on the framework, which
+is what this test compares. An earlier run with 3 repeats showed the same pattern: 15/15, 15/15, 15/15, 9/15 and 4/15,
+in the order of the table.
+
+### How far to trust this
+
+- One model and one run per question. Treat small differences in time, tokens or cost as chance.
+- What each framework sends is not chance: it follows from the framework's defaults, for the versions listed in
+  [requirements-diff.txt](requirements-diff.txt).
+- The automatic checks scored Microsoft Agent Framework 29/30, not 30/30. It found the right answer but saved it as
+  `kgnotes` instead of `kg-notes`, because our tool description allowed only letters and digits. We have since fixed
+  that question, and another with the same problem.
+- With every framework at 30/30, these questions can't show which framework gives better answers.
+
+## Quick start
+
+You need Python 3.12 or 3.13. CrewAI doesn't install on 3.14 yet.
+
+```bash
+python3.12 -m venv .venv            # Windows: py -3.12 -m venv .venv
+source .venv/bin/activate           # Windows: .venv\Scripts\activate
+pip install -r requirements.txt -r requirements-diff.txt
+python request_diff.py --fake       # then open http://127.0.0.1:8002
+```
+
+`--fake` starts in dry-run mode, with scripted replies. It is free and needs no API key.
+
+**On an Intel Mac**, `pip` fails on `lancedb`. Use this instead of the `pip` line:
+
+```bash
+pip install uv
+uv pip install --python .venv/bin/python --only-binary :all: --override overrides-macos-intel.txt -r requirements.txt -r requirements-diff.txt
+```
+
+### Run it for real
+
+```bash
+export ANTHROPIC_API_KEY=...        # Windows cmd: set ANTHROPIC_API_KEY=...
+python request_diff.py
+```
+
+Untick "Dry run", pick a Claude model, a question set and 1 to 5 runs per question. The 30 standard questions across all
+five frameworks cost about $0.11 with Claude Haiku 5.5. Larger models cost more.
+
+The proxy forwards your key to Anthropic but never saves it. Results are saved in `results/`, including the full text
+of every request, and git ignores that folder.
+
+To redraw the charts above from your own run:
+
+```bash
+python make_charts.py results/<file>.json
+```
+
+## The simpler benchmark
+
+`python benchmark.py` opens a second page at http://127.0.0.1:8001. It compares only the plain loop and LangGraph,
+running both at the same moment on the same questions.
 
 ## Files
 
 | File | What it does |
 |---|---|
-| `simple_agent.py` | Plain agent: manual tool-use loop on the Anthropic SDK, plus the 6 tools |
-| `langgraph_agent.py` | The same agent as a LangGraph `StateGraph` (tools copied verbatim) |
-| `benchmark.py` | FastAPI server: runs experiments, computes metrics, saves results, serves the page |
-| `static/index.html` | The benchmark page: setup, live progress, verdict, summary, charts, drill-down |
-| `queries.json` | The 10 test queries with expected answers and automatic checks |
-| `fixtures/notes/` | Seed notes copied into a fresh notes folder before every run |
-| `request_diff.py` | Request diff: a recording proxy, and the same agent in 5 frameworks (port 8002) |
-| `static/diff.html` | The request diff page: summary, tokens, latency breakdown, what each framework added, run timelines |
-| `stress_queries.json` | 5 stress queries: two long answers and three tools that raise exceptions |
-| `requirements-diff.txt` | Extra packages for the request diff (needs Python 3.12 or 3.13) |
+| `request_diff.py`, `static/diff.html` | The five-framework comparison: proxy, runners, analysis and page |
+| `benchmark.py`, `static/index.html` | The two-agent benchmark. `request_diff.py` also uses its questions, checks and prices |
+| `simple_agent.py` | The plain loop and the 6 tools |
+| `langgraph_agent.py` | The same agent in LangGraph |
+| `queries.json`, `stress_queries.json` | The 30 standard and 5 stress questions, with their answer checks |
+| `fixtures/notes/` | The notes the agents read. Every run starts with a fresh copy |
+| `make_charts.py`, `docs/` | The charts in this README |
+| `tests/` | Run with `python -m unittest discover -s tests`. No API calls |
 
-Tools: `calculator`, `get_time`, `unit_convert`, `save_note`, `read_note`, `list_notes`.
+## Next
 
-## Setup
+- Bring your own tools and questions
+- A larger set of realistic business tools, to see how the added tokens grow with the number of tools
+- MCP servers
+- Multi-agent designs
 
-```bash
-python -m venv .venv
-# Windows:  .venv\Scripts\activate      macOS/Linux:  source .venv/bin/activate
-pip install -r requirements.txt
-```
+## License
 
-Credentials: `ant auth login`, or set `ANTHROPIC_API_KEY` in the terminal that starts the server.
-Never commit your key.
-
-## Run
-
-```bash
-python benchmark.py            # http://127.0.0.1:8001
-python benchmark.py --fake     # dry run with a scripted fake model: free, no API key needed
-python simple_agent.py "What is 17.5% of 2,340?"
-python langgraph_agent.py "Convert 72 km to miles"
-```
-
-Results are saved to `results/` as JSON and CSV (created on first run).
-
-## First result (Claude Haiku 5.5, 10 queries x 3 runs per agent)
-
-Both agents scored 100%, used the same tools and the same tokens; average run 2.61 s vs 2.65 s.
-LangGraph's own code overhead was about 8 ms per run (0.3% of run time). This confirms the harness is fair
-(identical requests give identical behaviour); it is not yet evidence about frameworks in general, because
-the queries are too easy (both at 100%) and the sample is small.
-
-## Request diff: what each framework sends to Claude
-
-`request_diff.py` builds the same agent (same model, prompt, turn limit and 6 tools) in five ways:
-the plain loop, LangGraph, CrewAI, Google ADK and Microsoft Agent Framework, each left at its defaults.
-Every agent talks to Claude through a local proxy that records the exact requests (API keys are never stored).
-The page shows what each framework added to the prompt, tools and settings, where the time went, and what the
-model was told when a tool failed.
-
-CrewAI does not install on Python 3.14 yet, so use a separate Python 3.12 environment:
-
-```bash
-py -3.12 -m venv .venv312
-# Windows:  .venv312\Scripts\activate      macOS/Linux:  source .venv312/bin/activate
-pip install -r requirements.txt -r requirements-diff.txt
-set ANTHROPIC_API_KEY=...       # CrewAI needs the variable; ant auth login alone is not enough
-python request_diff.py          # http://127.0.0.1:8002
-python request_diff.py --fake   # dry run: the proxy answers with scripted replies, free
-python request_diff.py --rescore results/<file>.json   # re-check saved answers after changing checks
-```
-
-Two query sets: **Standard** (the 10 benchmark queries) and **Stress test** (5 queries that hit the defaults),
-with 1 to 5 runs per query. Behind company networks that inspect HTTPS, the proxy uses the operating system's
-certificates (truststore).
-
-### Results so far (Claude Haiku 5.5)
-
-Standard queries, 1 run each: all five frameworks scored 10/10.
-
-| Framework | Extra prompt tokens per run vs plain | Median run | Notes |
-|---|---|---|---|
-| LangGraph | +4 | 2.52 s | Requests identical to the plain loop |
-| CrewAI | +310 | 4.11 s | Wraps prompt and question in templates; turns on prompt caching; 2 `count_tokens` calls before every model call |
-| Google ADK | +239 | 2.12 s | Adds a line to the system prompt; max_tokens 8,192 |
-| Agent Framework | +279 | 2.62 s | max_tokens 1,024 |
-
-Stress test, 3 runs per query (after fixing the Q104 check):
-
-| Framework | Correct | What went wrong |
-|---|---|---|
-| Plain loop | 15/15 | – |
-| LangGraph | 15/15 | – |
-| CrewAI | 15/15 | Slowest that finished every run (7.4 s median), because of the extra token-counting calls |
-| Agent Framework | 9/15 | Default max_tokens 1,024 cut off all 6 long answers (about 380 of 900 words); tool errors reach the model only as "Function failed" |
-| Google ADK | 4/15 | A tool that raises an exception ends the whole run (11 crashes), including two unplanned ones where the calculator rejected `^` |
-
-Lesson: framework defaults matter more than framework overhead. Set max_tokens yourself, and catch tool
-exceptions in your own tools rather than relying on the framework.
-
-## Next steps
-
-- Harder queries (about 30) that cross tool domains, so accuracy is not at the ceiling.
-- Single agent vs multi-agent: add a router + specialists agent and a supervisor + workers agent.
-- More runs per query, confidence intervals and paired significance tests.
+[MIT](LICENSE)

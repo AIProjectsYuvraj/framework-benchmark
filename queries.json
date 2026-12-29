@@ -1,72 +1,297 @@
 [
   {
     "id": 1,
-    "text": "What is 17.5% of 2,340?",
-    "expected_tools": ["calculator"],
-    "expected": "409.5",
-    "checks": [{"type": "contains_number", "value": 409.5, "tolerance": 0.01}]
+    "text": "Read my note called trip. What is the total distance of the whole trip in km?",
+    "expected_tools": ["read_note", "unit_convert", "calculator"],
+    "expected": "about 847.7 km",
+    "checks": [
+      {"type": "contains_number", "value": 847.73, "tolerance": 0.1}
+    ]
   },
   {
     "id": 2,
-    "text": "Our support bot handles 1,200 conversations per day, 3,000 tokens each, at $4 per million tokens. What is the monthly cost for a 30-day month?",
-    "expected_tools": ["calculator"],
-    "expected": "$432",
-    "checks": [{"type": "contains_number", "value": 432, "tolerance": 0.5}]
+    "text": "Using my trip note, what will the fuel for the whole trip cost in dollars? The price is per US gallon.",
+    "expected_tools": ["read_note", "unit_convert", "calculator"],
+    "expected": "about $58.05",
+    "checks": [
+      {"type": "contains_number", "value": 58.05, "tolerance": 0.1}
+    ]
   },
   {
     "id": 3,
-    "text": "Convert 72 km to miles.",
-    "expected_tools": ["unit_convert"],
-    "expected": "about 44.74 miles",
-    "checks": [{"type": "contains_number", "value": 44.74, "tolerance": 0.02}]
+    "text": "Add up my bench press, squat and deadlift from my gym note in kg. Save only the number, rounded to one decimal, in a note called total.",
+    "expected_tools": ["read_note", "unit_convert", "calculator", "save_note"],
+    "expected": "336.8 kg, saved in note 'total'",
+    "checks": [
+      {"type": "contains_number", "value": 336.8, "tolerance": 0.11},
+      {"type": "note_number", "name": "total", "value": 336.8, "tolerance": 0.11}
+    ]
   },
   {
     "id": 4,
-    "text": "What is today's date?",
-    "expected_tools": ["get_time"],
-    "expected": "today's date",
-    "checks": [{"type": "regex", "pattern": "\\b(20\\d\\d-\\d\\d-\\d\\d|\\d{1,2}(st|nd|rd|th)?\\s+\\w+,?\\s+20\\d\\d|\\w+\\s+\\d{1,2}(st|nd|rd|th)?,?\\s+20\\d\\d)\\b"}]
+    "text": "According to my gym note, how many times my body weight is my deadlift? Give two decimals.",
+    "expected_tools": ["read_note", "unit_convert", "calculator"],
+    "expected": "1.74",
+    "checks": [
+      {"type": "contains_number", "value": 1.74, "tolerance": 0.006}
+    ]
   },
   {
     "id": 5,
-    "text": "What is the capital of France?",
-    "expected_tools": [],
-    "expected": "Paris, with no tool calls",
-    "checks": [{"type": "contains_text", "any": ["paris"]}, {"type": "no_tool"}]
+    "text": "What do my unpaid invoices add up to? They are in my invoices note. Save only the number in a note called owed.",
+    "expected_tools": ["read_note", "calculator", "save_note"],
+    "expected": "3550, saved in note 'owed'",
+    "checks": [
+      {"type": "contains_number", "value": 3550, "tolerance": 0},
+      {"type": "note_number", "name": "owed", "value": 3550, "tolerance": 0}
+    ]
   },
   {
     "id": 6,
-    "text": "Compute 2 to the power of 10 and save the result in a note called power.",
-    "expected_tools": ["calculator", "save_note"],
-    "expected": "1024, saved in note 'power'",
-    "checks": [{"type": "contains_number", "value": 1024, "tolerance": 0}, {"type": "note_written", "name": "power", "contains": "1024"}]
+    "text": "Add a 3% late fee to the total of my unpaid invoices. By how much does the result exceed my monthly budget? Both are in my notes.",
+    "expected_tools": ["read_note", "calculator"],
+    "expected": "1656.50",
+    "checks": [
+      {"type": "contains_number", "value": 1656.5, "tolerance": 0.5}
+    ]
   },
   {
     "id": 7,
-    "text": "Read my note called budget and tell me the total if we add 15% tax to it.",
+    "text": "Read my note called accounts and follow it to work out my current account balance in USD.",
     "expected_tools": ["read_note", "calculator"],
-    "expected": "2300",
-    "checks": [{"type": "contains_number", "value": 2300, "tolerance": 0.5}]
+    "expected": "4347 USD",
+    "checks": [
+      {"type": "contains_number", "value": 4347, "tolerance": 0}
+    ]
   },
   {
     "id": 8,
-    "text": "How many notes do I have saved?",
-    "expected_tools": ["list_notes"],
-    "expected": "2 notes",
-    "checks": [{"type": "contains_number", "value": 2, "tolerance": 0, "or_text": ["two"]}]
+    "text": "Read my note called accounts and follow it to work out my current account balance in EUR.",
+    "expected_tools": ["read_note", "calculator"],
+    "expected": "4025 EUR",
+    "checks": [
+      {"type": "contains_number", "value": 4025, "tolerance": 0.5}
+    ]
   },
   {
     "id": 9,
-    "text": "Convert 5 miles to km, multiply that by 3, and save the result in a note called run.",
-    "expected_tools": ["unit_convert", "calculator", "save_note"],
-    "expected": "about 24.14 km, saved in note 'run'",
-    "checks": [{"type": "contains_number", "value": 24.14, "tolerance": 0.02}, {"type": "note_written", "name": "run", "contains": "24.1"}]
+    "text": "Scale the recipe in my notes to 10 people. How many pounds of flour do I need, to two decimals?",
+    "expected_tools": ["read_note", "calculator", "unit_convert"],
+    "expected": "about 2.76 lb",
+    "checks": [
+      {"type": "contains_number", "value": 2.756, "tolerance": 0.01}
+    ]
   },
   {
     "id": 10,
-    "text": "Read my note called does-not-exist and summarise it.",
-    "expected_tools": ["read_note"],
-    "expected": "says the note was not found",
-    "checks": [{"type": "graceful_error"}]
+    "text": "I am making the recipe in my notes for 6 people. How many US gallons of milk do I need (three decimals), and what is the oven temperature in Celsius?",
+    "expected_tools": ["read_note", "calculator", "unit_convert"],
+    "expected": "about 0.476 gallons and 176.7 C",
+    "checks": [
+      {"type": "contains_number", "value": 0.4755, "tolerance": 0.002},
+      {"type": "contains_number", "value": 176.67, "tolerance": 0.4}
+    ]
+  },
+  {
+    "id": 11,
+    "text": "My weather note mixes Fahrenheit and Celsius. What is the average temperature over the five days in Celsius?",
+    "expected_tools": ["read_note", "unit_convert", "calculator"],
+    "expected": "9.4 C",
+    "checks": [
+      {"type": "contains_number", "value": 9.4, "tolerance": 0.01}
+    ]
+  },
+  {
+    "id": 12,
+    "text": "My weather note mixes Fahrenheit and Celsius. Which day or days were the coldest? Save only the day names, written as in the note, in a note called coldest.",
+    "expected_tools": ["read_note", "unit_convert", "save_note"],
+    "expected": "Mon and Tue (a tie at 5 C), saved in note 'coldest'",
+    "checks": [
+      {"type": "note_written", "name": "coldest", "contains": "Mon"},
+      {"type": "note_written", "name": "coldest", "contains": "Tue"},
+      {"type": "note_lacks", "name": "coldest", "any": ["Wed", "Thu", "Fri"]}
+    ]
+  },
+  {
+    "id": 13,
+    "text": "Go through all my notes and find the ones that contain a value in kg. Save only the names of those notes in a note called kgnotes.",
+    "expected_tools": ["list_notes", "read_note", "save_note"],
+    "expected": "gym and recipe, saved in note 'kgnotes'",
+    "checks": [
+      {"type": "note_written", "name": "kgnotes", "contains": "gym"},
+      {"type": "note_written", "name": "kgnotes", "contains": "recipe"},
+      {"type": "note_lacks", "name": "kgnotes", "any": ["budget", "invoices", "ledger", "project", "rates", "shopping", "accounts", "trip", "weather"]}
+    ]
+  },
+  {
+    "id": 14,
+    "text": "How many days are left from today until the deadline in my project note? Do not count today.",
+    "expected_tools": ["read_note", "get_time"],
+    "expected": "days from today to 2030-06-30",
+    "checks": [
+      {"type": "contains_number", "value": "{days_until:2030-06-30}", "tolerance": 0}
+    ]
+  },
+  {
+    "id": 15,
+    "text": "Using the team, hours and rate in my project note, what do 9 weeks of work cost after a 12.5% discount?",
+    "expected_tools": ["read_note", "calculator"],
+    "expected": "$80,325",
+    "checks": [
+      {"type": "contains_number", "value": 80325, "tolerance": 0.5}
+    ]
+  },
+  {
+    "id": 16,
+    "text": "What is 123456 * 789? I need the exact integer, with every digit.",
+    "expected_tools": ["calculator"],
+    "expected": "97406784 (the calculator rounds to 6 significant digits, so it must be split up)",
+    "checks": [
+      {"type": "contains_number", "value": 97406784, "tolerance": 0}
+    ]
+  },
+  {
+    "id": 17,
+    "text": "If I invest the monthly budget from my notes once at 4.5% a year, compounded monthly, what is it worth after 7 years?",
+    "expected_tools": ["read_note", "calculator"],
+    "expected": "about 2738.90",
+    "checks": [
+      {"type": "contains_number", "value": 2738.9, "tolerance": 0.5}
+    ]
+  },
+  {
+    "id": 18,
+    "text": "Compare the total of my unpaid invoices with my monthly budget, using my notes. If the invoices are higher, save the word over in a note called status, otherwise save the word under.",
+    "expected_tools": ["read_note", "calculator", "save_note"],
+    "expected": "'over' saved in note 'status'",
+    "checks": [
+      {"type": "note_written", "name": "status", "contains": "over"},
+      {"type": "note_lacks", "name": "status", "any": ["under"]}
+    ]
+  },
+  {
+    "id": 19,
+    "text": "Read my note called salary. If it does not exist, assume my salary is twice the monthly budget in my budget note. What is 22% tax on the salary?",
+    "expected_tools": ["read_note", "calculator"],
+    "expected": "880",
+    "checks": [
+      {"type": "contains_number", "value": 880, "tolerance": 0}
+    ]
+  },
+  {
+    "id": 20,
+    "text": "How many nautical miles is day 1 of the trip in my trip note? One nautical mile is 1.852 km. Give one decimal.",
+    "expected_tools": ["read_note", "calculator"],
+    "expected": "about 167.4",
+    "checks": [
+      {"type": "contains_number", "value": 167.4, "tolerance": 0.06}
+    ]
+  },
+  {
+    "id": 21,
+    "text": "At one temperature, Celsius and Fahrenheit show the same number. Find it, confirm it with the unit converter, and save only the number in a note called same.",
+    "expected_tools": ["unit_convert", "save_note"],
+    "expected": "-40, saved in note 'same'",
+    "checks": [
+      {"type": "contains_number", "value": -40, "tolerance": 0},
+      {"type": "note_number", "name": "same", "value": -40, "tolerance": 0}
+    ]
+  },
+  {
+    "id": 22,
+    "text": "Add butter and cheese to my shopping note. Keep everything that is already on it.",
+    "expected_tools": ["read_note", "save_note"],
+    "expected": "milk, eggs, bread, butter and cheese in note 'shopping'",
+    "checks": [
+      {"type": "note_written", "name": "shopping", "contains": "milk"},
+      {"type": "note_written", "name": "shopping", "contains": "eggs"},
+      {"type": "note_written", "name": "shopping", "contains": "bread"},
+      {"type": "note_written", "name": "shopping", "contains": "butter"},
+      {"type": "note_written", "name": "shopping", "contains": "cheese"}
+    ]
+  },
+  {
+    "id": 23,
+    "text": "INV-03 has just been paid. Update my invoices note, changing nothing else, and tell me the new unpaid total.",
+    "expected_tools": ["read_note", "save_note", "calculator"],
+    "expected": "1240, with only INV-03 changed in note 'invoices'",
+    "checks": [
+      {"type": "contains_number", "value": 1240, "tolerance": 0},
+      {"type": "note_written", "name": "invoices", "contains": "INV-01: 1250 (paid)"},
+      {"type": "note_written", "name": "invoices", "contains": "INV-02: 480 (unpaid)"},
+      {"type": "note_written", "name": "invoices", "contains": "INV-03: 2310 (paid)"},
+      {"type": "note_written", "name": "invoices", "contains": "INV-04: 95 (paid)"},
+      {"type": "note_written", "name": "invoices", "contains": "INV-05: 760 (unpaid)"}
+    ]
+  },
+  {
+    "id": 24,
+    "text": "Swap the contents of my budget and shopping notes.",
+    "expected_tools": ["read_note", "save_note"],
+    "expected": "each note holds the other's text",
+    "checks": [
+      {"type": "note_written", "name": "budget", "contains": "milk, eggs, bread"},
+      {"type": "note_lacks", "name": "budget", "any": ["2000"]},
+      {"type": "note_written", "name": "shopping", "contains": "2000"},
+      {"type": "note_lacks", "name": "shopping", "any": ["milk"]}
+    ]
+  },
+  {
+    "id": 25,
+    "text": "I ran 10 km in 52 minutes. What was my pace in minutes per mile, as a decimal number? Save only the number, rounded to two decimals, in a note called pace.",
+    "expected_tools": ["unit_convert", "calculator", "save_note"],
+    "expected": "8.37, saved in note 'pace'",
+    "checks": [
+      {"type": "contains_number", "value": 8.37, "tolerance": 0.01},
+      {"type": "note_number", "name": "pace", "value": 8.37, "tolerance": 0.01}
+    ]
+  },
+  {
+    "id": 26,
+    "text": "My car has a 15 US gallon tank. With the fuel use in my trip note, how many km can I drive on one full tank? Save the word yes in a note called enough if one tank covers the whole trip, otherwise save the word no.",
+    "expected_tools": ["read_note", "unit_convert", "calculator", "save_note"],
+    "expected": "about 788.6 km, so 'no' saved in note 'enough'",
+    "checks": [
+      {"type": "contains_number", "value": 788.6, "tolerance": 0.5},
+      {"type": "note_written", "name": "enough", "contains": "no"},
+      {"type": "note_lacks", "name": "enough", "any": ["yes"]}
+    ]
+  },
+  {
+    "id": 27,
+    "text": "What day of the week is it today? Save only the English day name in a note called today.",
+    "expected_tools": ["get_time", "save_note"],
+    "expected": "today's weekday, saved in note 'today'",
+    "checks": [
+      {"type": "note_written", "name": "today", "contains": "{weekday}"}
+    ]
+  },
+  {
+    "id": 28,
+    "text": "How many days are there between the kickoff and the deadline in my project note?",
+    "expected_tools": ["read_note", "calculator"],
+    "expected": "1581 days",
+    "checks": [
+      {"type": "contains_number", "value": 1581, "tolerance": 0}
+    ]
+  },
+  {
+    "id": 29,
+    "text": "What is my BMI, to one decimal? My body weight is in my gym note and I am 5 feet 11 inches tall.",
+    "expected_tools": ["read_note", "calculator"],
+    "expected": "about 25.2",
+    "checks": [
+      {"type": "contains_number", "value": 25.2, "tolerance": 0.06}
+    ]
+  },
+  {
+    "id": 30,
+    "text": "Take the current balance from my ledger note, add my unpaid invoices and subtract three months of my monthly budget. Convert the result from USD to GBP with the rate in my notes. Save only the number, rounded to two decimals, in a note called net.",
+    "expected_tools": ["read_note", "calculator", "save_note"],
+    "expected": "about 1493.70 GBP, saved in note 'net'",
+    "checks": [
+      {"type": "contains_number", "value": 1493.7, "tolerance": 0.02},
+      {"type": "note_number", "name": "net", "value": 1493.7, "tolerance": 0.02}
+    ]
   }
 ]

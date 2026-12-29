@@ -1,0 +1,5 @@
+INV-01: 1250 (paid)
+INV-02: 480 (unpaid)
+INV-03: 2310 (unpaid)
+INV-04: 95 (paid)
+INV-05: 760 (unpaid)

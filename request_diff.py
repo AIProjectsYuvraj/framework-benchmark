@@ -51,7 +51,7 @@ from pydantic import BaseModel, Field
 
 import langgraph_agent
 import simple_agent
-from benchmark import FAKE_SCRIPTS, FIXTURES, MODELS, QUERIES, RESULTS_DIR, cost_usd, evaluate
+from benchmark import FAKE_SCRIPTS, FIXTURES, MODELS, QUERIES, RESULTS_DIR, cost_usd, evaluate, fill
 
 HERE = Path(__file__).parent
 UPSTREAM = "https://api.anthropic.com"
@@ -329,13 +329,13 @@ def _fake_message(body: dict[str, Any]) -> dict[str, Any]:
                and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in m["content"]))
     scripts = {**FAKE_SCRIPTS, **STRESS_FAKE}
     steps, final = scripts[query["id"]] if query else ([], "Dry run: this is a fake answer from the proxy.")
-    calls = [(n, a) for n, a in steps[step]] if step < len(steps) else []
+    calls = [(n, {k: fill(v) for k, v in a.items()}) for n, a in steps[step]] if step < len(steps) else []
     calls = [(n, a) for n, a in calls if n in names]
     if calls:
         content = [{"type": "tool_use", "id": f"toolu_fake{uuid.uuid4().hex[:12]}", "name": n, "input": a} for n, a in calls]
         stop = "tool_use"
     else:
-        text, stop, out_tokens = final.replace("{today}", datetime.now().strftime("%Y-%m-%d")), "end_turn", 20
+        text, stop, out_tokens = fill(final), "end_turn", 20
         if query and query["id"] in LONG_IDS:
             limit = int(body.get("max_tokens") or LONG_ANSWER_TOKENS)
             out_tokens = min(LONG_ANSWER_TOKENS, limit)
@@ -504,16 +504,28 @@ def run_one(fw: str, query: dict[str, Any], model: str, fake: bool, repeat: int 
             "tools_used": tools_used, "trace": trace, "requests": requests}
 
 
+def can_rescore(query: dict[str, Any]) -> bool:
+    """False if a check reads notes written during the run (gone now) or depends on the day of the run."""
+    return not any(c["type"].startswith("note_") or fill(json.dumps(c)) != json.dumps(c) for c in query["checks"])
+
+
+def _asked(run: dict[str, Any], query: dict[str, Any]) -> bool:
+    """Was this run really asked this question? Older result files use the same ids for other questions."""
+    first = _first_request(run)
+    messages = (first or {}).get("body", {}).get("messages") or []
+    return bool(messages) and query["text"] in _content_text(messages[0].get("content"))
+
+
 def rescore_file(path: Path) -> None:
     """Re-check every saved answer against the current checks in queries.json / stress_queries.json.
     No API calls: it reuses the stored answer, tools, requests and error. A copy of the old file is kept as .bak.
-    Runs whose checks look at notes written to disk are left as they were (those notes no longer exist)."""
+    Runs that can no longer be checked (see can_rescore) or that asked a different question are left as they were."""
     data = json.loads(path.read_text(encoding="utf-8"))
     by_id = {q["id"]: q for q in ALL_QUERIES}
     changed = kept = 0
     for r in data["runs"]:
         q = by_id.get(r["query_id"])
-        if q is None or any(c["type"] == "note_written" for c in q["checks"]):
+        if q is None or not can_rescore(q) or not _asked(r, q):
             kept += 1
             continue
         truncated = any(c.get("stop_reason") == "max_tokens" for c in r.get("requests") or [] if _is_llm_call(c))

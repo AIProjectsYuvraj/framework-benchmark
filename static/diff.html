@@ -98,7 +98,7 @@
 <main>
   <header>
     <h1>Request diff: what each agent framework sends to Claude</h1>
-    <p class="muted small" style="margin-top:4px">Five agents, one job. Same model, same system prompt, same 6 tools, same 10 queries. A recording proxy
+    <p class="muted small" style="margin-top:4px">Five agents, one job. Same model, same system prompt, same 6 tools, same 30 queries. A recording proxy
       keeps an exact copy of every request each framework sends to the Anthropic API, so anything beyond what the plain loop sends was added by the framework.</p>
   </header>
 
@@ -113,7 +113,7 @@
           <li><b>Five agents with one spec:</b> a hand-written loop, LangGraph, CrewAI, Google ADK and Microsoft Agent Framework. Each gets the same model, system prompt, turn limit and 6 tools, written the way each framework's own docs show. Everything else is left at the framework's defaults, because the defaults are what people ship.</li>
           <li><b>A recording proxy</b> between every agent and the Anthropic API. It forwards each call unchanged and keeps the exact request: system prompt, messages, tool definitions, settings and headers. API keys are forwarded but never stored.</li>
           <li><b>The same tool code for everyone:</b> every framework's tools call the plain agent's tool functions, so tool results are identical.</li>
-          <li><b>Automatic answer checks</b> on all 10 queries: numbers, dates, notes written to disk, graceful handling of a missing note.</li>
+          <li><b>Automatic answer checks</b> on all 30 queries: numbers, dates and notes written to disk.</li>
         </ul>
       </div>
       <div>
@@ -135,7 +135,7 @@
     <div class="row">
       <label>Model <select id="model"></select></label>
       <label>Queries <select id="suite">
-        <option value="standard">Standard (10 everyday tasks)</option>
+        <option value="standard">Standard (30 multi-step tasks)</option>
         <option value="stress">Stress test (5 tasks that hit the defaults)</option></select></label>
       <label>Runs per query <input id="repeats" type="number" min="1" max="5" value="1" style="width:4em"></label>
       <label><input id="fake" type="checkbox"> Dry run (proxy answers itself with scripted tool calls, free)</label>
@@ -268,7 +268,7 @@ function setupLabels() {
   $("start").textContent = `Run ${n} queries × ${FW().length} frameworks${r > 1 ? ` × ${r} runs` : ""} (${n * FW().length * r} runs)`;
   $("suite-note").textContent = $("suite").value === "stress"
     ? "Stress test: two long answers (does a framework's default max_tokens cut them off?) and three tools that raise exceptions instead of returning an error message (what does each framework do with a crash?). Plain loop and LangGraph catch tool errors themselves, as they were written to; the three frameworks get the raw exception. 3 runs per query is a good choice."
-    : "Standard: the 10 everyday queries from the benchmark. Tool errors are returned as text, the same way for every framework.";
+    : "Standard: the 30 multi-step queries from the benchmark. Tool errors are returned as text, the same way for every framework.";
 }
 
 function syncRunPickers() {

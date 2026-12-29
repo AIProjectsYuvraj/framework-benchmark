@@ -94,24 +94,171 @@ def measure_one_time() -> None:
 
 # ===================================================================== fake model (dry runs)
 
+# {today}, {weekday} and {days_until:YYYY-MM-DD} are filled in when used, in checks and in dry-run scripts.
+_TEMPLATE = re.compile(r"\{(today|weekday|days_until:\d{4}-\d{2}-\d{2})\}")
+
+
+def fill(value: Any, now: datetime | None = None) -> Any:
+    """Replace date templates in a string. Anything else is returned unchanged."""
+    if not isinstance(value, str):
+        return value
+    now = now or datetime.now()
+
+    def one(match: re.Match[str]) -> str:
+        key, _, arg = match[1].partition(":")
+        if key == "today":
+            return now.strftime("%Y-%m-%d")
+        if key == "weekday":
+            return now.strftime("%A")
+        return str((datetime.strptime(arg, "%Y-%m-%d").date() - now.date()).days)
+
+    return _TEMPLATE.sub(one, value)
+
+
+# One worked solution per query: the tool calls of each turn, then the final answer.
 FAKE_SCRIPTS: dict[int, tuple[list[list[tuple[str, dict]]], str]] = {
-    1: ([[("calculator", {"expression": "2340 * 0.175"})]], "17.5% of 2,340 is 409.5."),
-    2: ([[("calculator", {"expression": "1200 * 30 * 3000 / 1000000 * 4"})]],
-        "The monthly cost is $432."),
-    3: ([[("unit_convert", {"value": 72, "from_unit": "km", "to_unit": "miles"})]],
-        "72 km is about 44.74 miles."),
-    4: ([[("get_time", {})]], "Today's date is {today}."),
-    5: ([], "The capital of France is Paris."),
-    6: ([[("calculator", {"expression": "2 ** 10"})], [("save_note", {"name": "power", "text": "1024"})]],
-        "2^10 = 1024, and I saved it in the note 'power'."),
-    7: ([[("read_note", {"name": "budget"})], [("calculator", {"expression": "2000 * 1.15"})]],
-        "Your budget is 2000; with 15% tax the total is 2300."),
-    8: ([[("list_notes", {})]], "You have 2 notes: budget and shopping."),
-    9: ([[("unit_convert", {"value": 5, "from_unit": "miles", "to_unit": "km"})],
-         [("calculator", {"expression": "8.04672 * 3"})],
-         [("save_note", {"name": "run", "text": "24.14 km"})]],
-        "5 miles is 8.047 km; times 3 that is 24.14 km, saved in the note 'run'."),
-    10: ([[("read_note", {"name": "does-not-exist"})]], "The note 'does-not-exist' was not found."),
+    1: ([[("read_note", {"name": "trip"})],
+          [("unit_convert", {"value": 185, "from_unit": "miles", "to_unit": "km"})],
+          [("calculator", {"expression": "310 + 297.7 + 240"})]],
+        "The whole trip is about 847.7 km."),
+    2: ([[("read_note", {"name": "trip"})],
+          [("unit_convert", {"value": 185, "from_unit": "miles", "to_unit": "km"})],
+          [("calculator", {"expression": "(310 + 297.7 + 240) * 7.2 / 100"})],
+          [("unit_convert", {"value": 61.0344, "from_unit": "l", "to_unit": "gal"})],
+          [("calculator", {"expression": "16.12 * 3.60"})]],
+        "The fuel will cost about $58.03."),
+    3: ([[("read_note", {"name": "gym"})],
+          [("unit_convert", {"value": 185, "from_unit": "lb", "to_unit": "kg"}),
+           ("unit_convert", {"value": 315, "from_unit": "lb", "to_unit": "kg"})],
+          [("calculator", {"expression": "83.91 + 110 + 142.9"})],
+          [("save_note", {"name": "total", "text": "336.8"})]],
+        "Your total is 336.8 kg, saved in 'total'."),
+    4: ([[("read_note", {"name": "gym"})],
+          [("unit_convert", {"value": 315, "from_unit": "lb", "to_unit": "kg"})],
+          [("calculator", {"expression": "142.9 / 82"})]],
+        "You deadlift 1.74 times your body weight."),
+    5: ([[("read_note", {"name": "invoices"})],
+          [("calculator", {"expression": "480 + 2310 + 760"})],
+          [("save_note", {"name": "owed", "text": "3550"})]],
+        "Your unpaid invoices add up to 3,550."),
+    6: ([[("read_note", {"name": "invoices"}),
+           ("read_note", {"name": "budget"})],
+          [("calculator", {"expression": "(480 + 2310 + 760) * 1.03 - 2000"})]],
+        "It exceeds your budget by 1,656.50."),
+    7: ([[("read_note", {"name": "accounts"})],
+          [("read_note", {"name": "ledger"})],
+          [("calculator", {"expression": "5400 - 1275 - 640 - 88 + 950"})]],
+        "Your current balance is $4,347."),
+    8: ([[("read_note", {"name": "accounts"})],
+          [("read_note", {"name": "ledger"})],
+          [("read_note", {"name": "rates"})],
+          [("calculator", {"expression": "(5400 - 1275 - 640 - 88 + 950) / 1.08"})]],
+        "Your current balance is 4,025 EUR."),
+    9: ([[("read_note", {"name": "recipe"})],
+          [("calculator", {"expression": "0.5 / 4 * 10"})],
+          [("unit_convert", {"value": 1.25, "from_unit": "kg", "to_unit": "lb"})]],
+        "You need about 2.76 lb of flour."),
+    10: ([[("read_note", {"name": "recipe"})],
+          [("calculator", {"expression": "1.2 / 4 * 6"})],
+          [("unit_convert", {"value": 1.8, "from_unit": "l", "to_unit": "gal"}),
+           ("unit_convert", {"value": 350, "from_unit": "F", "to_unit": "C"})]],
+        "You need 0.476 gallons of milk; set the oven to 176.7 C."),
+    11: ([[("read_note", {"name": "weather"})],
+          [("unit_convert", {"value": 41, "from_unit": "F", "to_unit": "C"}),
+           ("unit_convert", {"value": 50, "from_unit": "F", "to_unit": "C"}),
+           ("unit_convert", {"value": 59, "from_unit": "F", "to_unit": "C"})],
+          [("calculator", {"expression": "(5 + 5 + 10 + 12 + 15) / 5"})]],
+        "The average is 9.4 C."),
+    12: ([[("read_note", {"name": "weather"})],
+          [("unit_convert", {"value": 41, "from_unit": "F", "to_unit": "C"}),
+           ("unit_convert", {"value": 50, "from_unit": "F", "to_unit": "C"}),
+           ("unit_convert", {"value": 59, "from_unit": "F", "to_unit": "C"})],
+          [("save_note", {"name": "coldest", "text": "Mon, Tue"})]],
+        "Mon and Tue tie as the coldest at 5 C."),
+    13: ([[("list_notes", {})],
+          [("read_note", {"name": "budget"}),
+           ("read_note", {"name": "gym"}),
+           ("read_note", {"name": "invoices"}),
+           ("read_note", {"name": "ledger"}),
+           ("read_note", {"name": "project"}),
+           ("read_note", {"name": "rates"}),
+           ("read_note", {"name": "recipe"}),
+           ("read_note", {"name": "shopping"}),
+           ("read_note", {"name": "accounts"}),
+           ("read_note", {"name": "trip"}),
+           ("read_note", {"name": "weather"})],
+          [("save_note", {"name": "kgnotes", "text": "gym, recipe"})]],
+        "Two notes contain a kg value: gym and recipe."),
+    14: ([[("read_note", {"name": "project"}),
+           ("get_time", {})]],
+        "There are {days_until:2030-06-30} days left."),
+    15: ([[("read_note", {"name": "project"})],
+          [("calculator", {"expression": "4 * 30 * 85 * 9 * (1 - 0.125)"})]],
+        "Nine weeks cost $80,325 after the discount."),
+    16: ([[("calculator", {"expression": "123456 * 789"})],
+          [("calculator", {"expression": "123000 * 789"}),
+           ("calculator", {"expression": "456 * 789"})]],
+        "123456 * 789 = 97,406,784."),
+    17: ([[("read_note", {"name": "budget"})],
+          [("calculator", {"expression": "2000 * (1 + 0.045 / 12) ** 84"})]],
+        "It is worth about 2,738.90."),
+    18: ([[("read_note", {"name": "invoices"}),
+           ("read_note", {"name": "budget"})],
+          [("calculator", {"expression": "480 + 2310 + 760"})],
+          [("save_note", {"name": "status", "text": "over"})]],
+        "3,550 is above 2,000, so I saved 'over'."),
+    19: ([[("read_note", {"name": "salary"})],
+          [("read_note", {"name": "budget"})],
+          [("calculator", {"expression": "2000 * 2 * 0.22"})]],
+        "There is no salary note, so I used 4,000: the tax is 880."),
+    20: ([[("read_note", {"name": "trip"})],
+          [("calculator", {"expression": "310 / 1.852"})]],
+        "Day 1 is about 167.4 nautical miles."),
+    21: ([[("unit_convert", {"value": -40, "from_unit": "C", "to_unit": "F"})],
+          [("save_note", {"name": "same", "text": "-40"})]],
+        "Both scales read -40, saved in 'same'."),
+    22: ([[("read_note", {"name": "shopping"})],
+          [("save_note", {"name": "shopping", "text": "milk, eggs, bread, butter, cheese"})]],
+        "I added butter and cheese."),
+    23: ([[("read_note", {"name": "invoices"})],
+          [("save_note", {"name": "invoices", "text": "INV-01: 1250 (paid)\nINV-02: 480 (unpaid)\nINV-03: 2310 (paid)\nINV-04: 95 (paid)\nINV-05: 760 (unpaid)\n"})],
+          [("calculator", {"expression": "480 + 760"})]],
+        "Updated. The new unpaid total is 1,240."),
+    24: ([[("read_note", {"name": "budget"}),
+           ("read_note", {"name": "shopping"})],
+          [("save_note", {"name": "budget", "text": "milk, eggs, bread"}),
+           ("save_note", {"name": "shopping", "text": "Monthly budget: 2000"})]],
+        "The two notes are swapped."),
+    25: ([[("unit_convert", {"value": 10, "from_unit": "km", "to_unit": "miles"})],
+          [("calculator", {"expression": "52 / 6.214"})],
+          [("save_note", {"name": "pace", "text": "8.37"})]],
+        "Your pace was 8.37 minutes per mile."),
+    26: ([[("read_note", {"name": "trip"})],
+          [("unit_convert", {"value": 15, "from_unit": "gal", "to_unit": "l"}),
+           ("unit_convert", {"value": 185, "from_unit": "miles", "to_unit": "km"})],
+          [("calculator", {"expression": "56.78 / 7.2 * 100"}),
+           ("calculator", {"expression": "310 + 297.7 + 240"})],
+          [("save_note", {"name": "enough", "text": "no"})]],
+        "One tank lasts 788.6 km; the trip is 847.7 km, so I saved 'no'."),
+    27: ([[("get_time", {})],
+          [("save_note", {"name": "today", "text": "{weekday}"})]],
+        "Today is {weekday}."),
+    28: ([[("read_note", {"name": "project"})],
+          [("calculator", {"expression": "4 * 365 + 1 + 120"})]],
+        "There are 1,581 days between them."),
+    29: ([[("read_note", {"name": "gym"})],
+          [("calculator", {"expression": "71 * 0.0254"})],
+          [("calculator", {"expression": "82 / 1.8034 ** 2"})]],
+        "Your BMI is about 25.2."),
+    30: ([[("read_note", {"name": "ledger"}),
+           ("read_note", {"name": "invoices"}),
+           ("read_note", {"name": "budget"}),
+           ("read_note", {"name": "rates"})],
+          [("calculator", {"expression": "5400 - 1275 - 640 - 88 + 950"}),
+           ("calculator", {"expression": "480 + 2310 + 760"})],
+          [("calculator", {"expression": "(4347 + 3550 - 3 * 2000) / 1.27"})],
+          [("save_note", {"name": "net", "text": "1493.70"})]],
+        "The result is 1,493.70 GBP, saved in 'net'."),
 }
 
 
@@ -136,29 +283,30 @@ class FakeClient:
                    output_tokens=self.rng.randint(40, 160), cache_read_input_tokens=0,
                    cache_creation_input_tokens=0, iterations=None)
         if step < len(steps):
-            blocks = [NS(type="tool_use", id=f"fake_{uuid.uuid4().hex[:8]}", name=n, input=a) for n, a in steps[step]]
+            blocks = [NS(type="tool_use", id=f"fake_{uuid.uuid4().hex[:8]}", name=n,
+                         input={k: fill(v) for k, v in a.items()}) for n, a in steps[step]]
             return NS(content=blocks, stop_reason="tool_use", model=f"{model} (fake)", usage=usage)
-        text = final.format(today=datetime.now().strftime("%Y-%m-%d"))
-        return NS(content=[NS(type="text", text=text)], stop_reason="end_turn", model=f"{model} (fake)", usage=usage)
+        return NS(content=[NS(type="text", text=fill(final))], stop_reason="end_turn", model=f"{model} (fake)", usage=usage)
 
 
 # ===================================================================== checking answers
 
 
 def _numbers(text: str) -> list[float]:
-    return [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", text.replace(",", ""))]
+    return [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", text.replace(",", "").replace("\u2212", "-"))]
 
 
 def evaluate(query: dict[str, Any], answer: str, tools_used: list[str], notes_dir: Path) -> tuple[bool, list[str]]:
     """Apply every check in the query. Returns (all passed, one line per check)."""
     results = []
-    lower = answer.lower()
+    lower = answer.lower().replace("\u2019", "'")  # models often write typographic apostrophes
     for check in query["checks"]:
         kind = check["type"]
         if kind == "contains_number":
-            ok = any(abs(n - check["value"]) <= check["tolerance"] for n in _numbers(answer))
+            value = float(fill(check["value"]))
+            ok = any(abs(n - value) <= check["tolerance"] for n in _numbers(answer))
             ok = ok or any(t in lower for t in check.get("or_text", []))
-            desc = f"answer contains {check['value']:g} (±{check['tolerance']:g})"
+            desc = f"answer contains {value:.12g} (±{check['tolerance']:g})"
         elif kind == "contains_text":
             ok = any(t in lower for t in check["any"])
             desc = f"answer mentions {' / '.join(check['any'])}"
@@ -170,8 +318,18 @@ def evaluate(query: dict[str, Any], answer: str, tools_used: list[str], notes_di
             desc = "no tool was used"
         elif kind == "note_written":
             path = notes_dir / f"{check['name']}.txt"
-            ok = path.is_file() and check["contains"] in path.read_text(encoding="utf-8")
-            desc = f"note '{check['name']}' saved with '{check['contains']}'"
+            text = fill(check["contains"])
+            ok = path.is_file() and text in path.read_text(encoding="utf-8")
+            desc = f"note '{check['name']}' saved with '{text}'"
+        elif kind == "note_number":  # the note holds this number and no other
+            path = notes_dir / f"{check['name']}.txt"
+            saved = _numbers(path.read_text(encoding="utf-8")) if path.is_file() else []
+            ok = len(saved) == 1 and abs(saved[0] - check["value"]) <= check["tolerance"]
+            desc = f"note '{check['name']}' holds only {check['value']:.12g} (±{check['tolerance']:g})"
+        elif kind == "note_lacks":
+            path = notes_dir / f"{check['name']}.txt"
+            ok = path.is_file() and not any(t.lower() in path.read_text(encoding="utf-8").lower() for t in check["any"])
+            desc = f"note '{check['name']}' saved without {' / '.join(check['any'])}"
         elif kind == "graceful_error":
             ok = any(p in lower for p in GRACEFUL_PHRASES)
             desc = "answer says the note was not found"
@@ -430,8 +588,8 @@ def config() -> dict[str, Any]:
                          "params": list(t["input_schema"].get("properties", {}))} for t in a["module"].TOOLS]}
         for key, a in AGENTS.items()
     }
-    # Rough estimate per run: ~3 model calls of ~2,500 input and ~500 output tokens.
-    estimate = {m: round(3 * cost_usd(m, 2500, 500, 0, 0), 4) for m in MODELS}
+    # Rough estimate per run: ~4 model calls of ~2,500 input and ~500 output tokens.
+    estimate = {m: round(4 * cost_usd(m, 2500, 500, 0, 0), 4) for m in MODELS}
     return {"agents": agents, "models": MODELS, "queries": QUERIES, "fairness": FAIRNESS,
             "one_time": ONE_TIME, "estimate_per_run_usd": estimate, "default_fake": DEFAULT_FAKE,
             "running": next((e.id for e in EXPERIMENTS.values() if e.status == "running"), None)}

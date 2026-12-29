@@ -1,0 +1,5 @@
+Mon: 41 F
+Tue: 5 C
+Wed: 50 F
+Thu: 12 C
+Fri: 59 F

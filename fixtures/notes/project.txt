@@ -1,0 +1,5 @@
+Kickoff: 2026-03-02
+Deadline: 2030-06-30
+Team: 4 people
+Hours: 30 per person per week
+Rate: 85 dollars per hour
